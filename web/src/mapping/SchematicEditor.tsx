@@ -50,6 +50,7 @@ import { rowEnds, stallPoints } from '../lib/stall'
 import { addSpaceOnSchematic, addSpacesInCells, afterRectChange, copySpace, dropPendingProposals, photoToSchematic, proposeOutlines } from './sync'
 import type { GridControls } from './useSchematicGrid'
 import type { DraftLayout, DraftRect, DraftSpace, Issue, MapShift, MappingSelection, Point, SpaceType } from './types'
+import { DetentKnob } from '../components/lab/DetentKnob'
 
 export interface SchematicEditorProps extends MappingSelection {
   draft: DraftLayout
@@ -637,6 +638,15 @@ export function SchematicEditor({
           <button type="button" className="button button--sm" onClick={() => zoomAt(1 / ZOOM_STEP)} aria-label="Zoom out">
             −
           </button>
+          <DetentKnob
+            label="Zoom"
+            position={Math.log(fit.w / view.w) / Math.log(MAX_ZOOM)}
+            valueNow={zoomPercent}
+            valueMin={Math.round(MIN_ZOOM * 100)}
+            valueMax={MAX_ZOOM * 100}
+            valueText={`${zoomPercent}%`}
+            onStep={(n) => zoomAt(ZOOM_STEP ** n)}
+          />
           <span className="hint schematic-zoom" aria-live="polite">
             {zoomPercent}%
           </span>

@@ -1,0 +1,420 @@
+/* Lab theme, after the component lab at dqnamo.com/lab.
+   Neutral Radix-style greys, white cards with a firmer bottom edge, Inter for text, JetBrains Mono for
+   small labels and Barlow for figures. This file loads after index.css and only restyles: every lot state
+   keeps its colour, pattern and glyph (NFR-8), focus rings stay visible, and fields keep a border.
+   Light and dark values are defined three times, the same way as index.css (bare :root, the OS dark
+   setting, and data-theme="dark"), so keep the dark lists in step. Component styles for the lab pieces
+   (dock, dynamic button, ticket, hold to confirm, detent knob, drop zone, scroll fade) are at the end. */
+
+:root {
+  --g1: #fcfcfc; --g2: #f9f9f9; --g3: #f0f0f0; --g4: #e8e8e8; --g5: #e0e0e0; --g6: #d9d9d9;
+  --g7: #cecece; --g8: #bbbbbb; --g9: #8d8d8d; --g10: #838383; --g11: #646464; --g12: #202020;
+  --card: #ffffff;
+
+  --bg: var(--g1);
+  --surface: var(--card);
+  --text: var(--g12);
+  --muted: var(--g11);
+  --border: var(--g4);
+  --accent: var(--g12);
+  --accent-text: var(--g1);
+  --track: var(--g3);
+  --selected-bg: var(--g3);
+  --free-bg: var(--g2);
+  --occupied-bg: var(--g4);
+  --unknown-bg: var(--g3);
+  --popover-bg: var(--g12);
+  --popover-text: var(--g1);
+
+  /* Lot states, as solid colour blocks. Ticket shades are deeper so white text passes AA. */
+  --lab-free: #3db58a;
+  --lab-occupied: #ec6767;
+  --lab-occupied-ink: rgba(110, 20, 20, 0.45);
+  --lab-unknown: #a1a8b8;
+  --lab-closed: #eaa83a;
+  --lab-closed-bg: #f7e3bf;
+  --lab-space-label: #ffffff;
+  --lab-label-halo: rgba(30, 40, 60, 0.22);
+  --ticket-free: #1f7a58;
+  --ticket-occupied: #b23a3a;
+  --ticket-unknown: #5b6272;
+  --ticket-closed: #8a5a0e;
+  --plenty: #23865f;
+  --filling: #a86b0a;
+  --nearly-full: #c23f3f;
+
+  --lab-btn: #202020;
+  --lab-btn-text: #f9f9f9;
+  --lab-danger: #d13438;
+  --lab-danger-soft: #feebec;
+  --lab-danger-line: #f4a9aa;
+  --lab-dock: #1c1c1c;
+  --lab-dock-icon: #a8a8a8;
+  --lab-small-shadow: 2px 2px 4px #00000005, 0 1px 2px #00000008;
+  --lab-radius: 13px;
+  --lab-radius-sm: 8px;
+
+  --lab-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --lab-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --lab-num: 'Barlow', 'Inter', system-ui, sans-serif;
+
+  font-family: var(--lab-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme='dark'] {
+  --g1: #111111; --g2: #191919; --g3: #222222; --g4: #2a2a2a; --g5: #313131; --g6: #3a3a3a;
+  --g7: #484848; --g8: #606060; --g9: #6e6e6e; --g10: #7b7b7b; --g11: #b4b4b4; --g12: #eeeeee;
+  --card: #222222;
+  --lab-free: #2f9e77;
+  --lab-occupied: #d65a5a;
+  --lab-occupied-ink: rgba(60, 0, 0, 0.45);
+  --lab-unknown: #6f7686;
+  --lab-closed: #e0a43a;
+  --lab-closed-bg: #3d3220;
+  --lab-label-halo: rgba(0, 0, 0, 0.35);
+  --plenty: #4cc27a;
+  --filling: #f0a43a;
+  --nearly-full: #ff8a80;
+  --lab-btn: #3a3a3a;
+  --lab-btn-text: #eeeeee;
+  --lab-danger: #ff6369;
+  --lab-danger-soft: #3b1219;
+  --lab-danger-line: #72232d;
+  --lab-dock: #2a2a2a;
+  --lab-dock-icon: #8a8a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --g1: #111111; --g2: #191919; --g3: #222222; --g4: #2a2a2a; --g5: #313131; --g6: #3a3a3a;
+    --g7: #484848; --g8: #606060; --g9: #6e6e6e; --g10: #7b7b7b; --g11: #b4b4b4; --g12: #eeeeee;
+    --card: #222222;
+    --lab-free: #2f9e77;
+    --lab-occupied: #d65a5a;
+    --lab-occupied-ink: rgba(60, 0, 0, 0.45);
+    --lab-unknown: #6f7686;
+    --lab-closed: #e0a43a;
+    --lab-closed-bg: #3d3220;
+    --lab-label-halo: rgba(0, 0, 0, 0.35);
+    --plenty: #4cc27a;
+    --filling: #f0a43a;
+    --nearly-full: #ff8a80;
+    --lab-btn: #3a3a3a;
+    --lab-btn-text: #eeeeee;
+    --lab-danger: #ff6369;
+    --lab-danger-soft: #3b1219;
+    --lab-danger-line: #72232d;
+    --lab-dock: #2a2a2a;
+    --lab-dock-icon: #8a8a8a;
+  }
+}
+
+/* The dark theme tokens above reuse the grey scale, so these follow it in every theme. */
+:root, :root[data-theme='dark'] {
+  --bg: var(--g1); --surface: var(--card); --text: var(--g12); --muted: var(--g11); --border: var(--g4);
+  --accent: var(--g12); --accent-text: var(--g1); --track: var(--g3); --selected-bg: var(--g3);
+  --free-bg: var(--g2); --occupied-bg: var(--g4); --unknown-bg: var(--g3);
+  --popover-bg: var(--g12); --popover-text: var(--g1);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: var(--g1); --surface: var(--card); --text: var(--g12); --muted: var(--g11); --border: var(--g4);
+    --accent: var(--g12); --accent-text: var(--g1); --track: var(--g3); --selected-bg: var(--g3);
+    --free-bg: var(--g2); --occupied-bg: var(--g4); --unknown-bg: var(--g3);
+    --popover-bg: var(--g12); --popover-text: var(--g1);
+  }
+}
+
+body { color: var(--text); font-size: 15px; }
+h1 { font-weight: 600; letter-spacing: -0.02em; font-size: 1.4rem; }
+h2 { font-weight: 500; letter-spacing: -0.01em; font-size: 0.95rem; }
+a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(--g8); }
+a:hover { text-decoration-color: var(--text); }
+:focus-visible { outline: 2px solid var(--g9); outline-offset: 2px; }
+.hint, .muted { color: var(--muted); }
+.skip-link { background: var(--g12); color: var(--g1); }
+
+/* Header: wordmark and a pill, on a plain band. */
+.topbar { background: var(--bg); border-bottom: 1px solid var(--g3); }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; }
+.brand__mark { font-weight: 600; font-size: 1.15rem; letter-spacing: -0.03em; }
+.lab-pill {
+  display: inline-flex; align-items: center; border: 1px solid var(--g4); border-bottom-width: 2px;
+  background: var(--card); border-radius: 999px; padding: 0.05rem 0.6rem; font-size: 0.75rem; font-weight: 500;
+  color: var(--text);
+}
+.topbar__email { font-family: var(--lab-mono); font-size: 0.75rem; }
+
+/* Buttons. White chips with a firmer lower edge; the primary action is the dark tactile button. */
+.button {
+  border: 1px solid var(--g4); border-bottom-width: 2px; border-radius: var(--lab-radius-sm);
+  background: var(--card); color: var(--text); font-weight: 500;
+  transition: background-color 0.15s ease, transform 0.08s ease, box-shadow 0.15s ease;
+}
+.button:hover:not(:disabled) { background: var(--g2); }
+.button:active:not(:disabled) { transform: translateY(1px); }
+.button--ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.button--ghost:hover:not(:disabled) { background: var(--g3); color: var(--text); }
+.button--primary, .lab-tactile {
+  position: relative; isolation: isolate; background: var(--lab-btn); color: var(--lab-btn-text);
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.2), 0 2px 0 #000,
+    0 3px 6px -2px rgba(0, 0, 0, 0.25);
+}
+.button--primary::before, .lab-tactile::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.12), transparent);
+}
+.button--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--lab-btn) 90%, var(--g1)); }
+.button--primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 #000, 0 1px 2px -1px rgba(0, 0, 0, 0.12);
+}
+.button--primary:disabled { box-shadow: none; }
+.schematic-tools .button[aria-pressed='true'] { background: var(--g3); border-bottom-width: 1px; }
+
+/* Fields */
+.form input, .form select, .ref-select, .lot-picker select, .theme-toggle select, .schematic-size input,
+.schematic-orient__row input[type='number'] {
+  background: var(--g2); color: var(--text); border: 1px solid var(--g4); border-radius: var(--lab-radius-sm);
+}
+.form label { font-weight: 500; }
+
+/* Cards: white, thin border, two-pixel bottom edge. */
+.lot-row, .summary, .mapping-panel, .snapshot-detail, .admin-link, .modal, .ref-proposals {
+  background: var(--card); border: 1px solid var(--g4); border-bottom-width: 2px; border-radius: var(--lab-radius);
+}
+.notice { border-radius: var(--lab-radius-sm); }
+.lot-list { gap: 0.5rem; }
+.lot-row { padding: 0.9rem 0.95rem 0.8rem; gap: 0.6rem; transition: background-color 0.15s ease, border-color 0.15s ease; }
+.lot-row:hover { background: var(--g2); border-color: var(--g5); }
+.lot-row__name { font-weight: 500; }
+.lot-row__count { font-family: var(--lab-num); font-variant-numeric: tabular-nums; font-size: 1rem; }
+.lot-row__bottom { font-size: 0.85rem; color: var(--muted); }
+.lot-row__bottom strong { color: var(--text); font-weight: 500; }
+.level { font-weight: 500; }
+.admin-link:hover { background: var(--g2); }
+.summary { padding: 0.7rem 0.9rem; }
+.summary__counts li span { font-family: var(--lab-num); font-variant-numeric: tabular-nums; font-size: 0.95rem; }
+.summary__age { font-family: var(--lab-mono); font-size: 0.75rem; }
+
+/* Content wells (map, schematic, photo) sit in the lab's grey tray on a faint grid. */
+.map-wrap {
+  border: 1px solid var(--g3); border-radius: 16px; padding: 0.75rem;
+  background-color: var(--g2);
+  background-image: linear-gradient(var(--g3) 1px, transparent 1px), linear-gradient(90deg, var(--g3) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.schematic { border: 1px solid var(--g3); border-radius: var(--lab-radius-sm); }
+.schematic-dialog, .schematic-side { border: 1px solid var(--g4); border-radius: var(--lab-radius-sm); background: var(--card); }
+.photo-view { border-radius: var(--lab-radius-sm); }
+.photo-zoom { border-radius: var(--lab-radius-sm); }
+.override-states { border-radius: var(--lab-radius-sm); }
+.closures-table-wrap, .snapshots-table-wrap, .versions-table-wrap, .ref-spaces__wrap, .photo-spaces__wrap {
+  border: 1px solid var(--g4); border-radius: var(--lab-radius-sm); background: var(--card);
+}
+.closures-table th, .snapshots-table th, .versions-table th { font-family: var(--lab-mono); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.legend h2 { font-family: var(--lab-mono); font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.legend { font-size: 0.85rem; color: var(--muted); }
+
+/* Occupancy bars */
+.bar { height: 6px; border-radius: 99px; background: var(--track); }
+.bar__fill { border-radius: 99px; transition: width 0.6s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.bar--plenty .bar__fill { background: var(--lab-free); }
+.bar--filling .bar__fill { background: var(--lab-closed); }
+.bar--nearly-full .bar__fill { background: var(--lab-occupied); }
+
+/* Lot map spaces: solid colour blocks with a white label; each state keeps its glyph and closed is hatched. */
+.space__rect { stroke: var(--card); stroke-width: 2; }
+.space--free .space__rect { fill: var(--lab-free); stroke: var(--card); stroke-dasharray: none; }
+.space--occupied .space__rect { fill: var(--lab-occupied); stroke: var(--card); }
+.space--occupied { color: var(--lab-occupied-ink); }
+.space--unknown .space__rect, .legend-swatch.space--unknown .space__rect { fill: var(--lab-unknown); stroke: var(--card); }
+.space--unknown { color: #ffffff; }
+.space--closed .space__rect { fill: url(#hatch); stroke: var(--lab-closed); }
+.legend-swatch.space--closed .space__rect { fill: var(--lab-closed-bg); stroke: var(--lab-closed); }
+.space--closed { color: var(--lab-closed); }
+.hatch__bg { fill: var(--lab-closed-bg); }
+.hatch__line { stroke: var(--lab-closed); }
+.glyph__stripes { stroke: var(--lab-closed-bg); }
+.space__label {
+  fill: var(--lab-space-label); font-family: var(--lab-mono); font-weight: 500;
+  paint-order: stroke; stroke: var(--lab-label-halo); stroke-width: 2px;
+}
+.space--closed .space__label { fill: var(--text); stroke: none; }
+.space--stale { opacity: 0.4; filter: none; }
+.space--selected .space__rect, .space:focus-visible .space__rect { stroke: var(--text); stroke-width: 4; }
+
+/* Editor schematic: pale stalls with mono labels; the selected one darkens. */
+.schematic-space__rect { fill: var(--card); stroke: var(--g7); }
+.schematic-space--selected .schematic-space__rect { fill: var(--g3); stroke: var(--text); }
+
+/* Validation */
+.validation-issue__button { border-radius: var(--lab-radius-sm); }
+button.validation-issue__button:hover, button.validation-issue__button:focus-visible { background: var(--g2); }
+.validation-issue__mark {
+  display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 5px;
+  font-family: var(--lab-mono); font-size: 0.65rem; color: #ffffff;
+}
+.validation-issue--error .validation-issue__mark { background: var(--lab-danger); color: #ffffff; }
+.validation-issue--warning .validation-issue__mark { background: var(--lab-closed); color: #3b2a06; }
+.validation-issue__tag { font-family: var(--lab-mono); font-size: 0.7rem; }
+
+/* ---------------- Lab components ---------------- */
+
+/* Dock: the page navigation, a dark pill floating over the bottom edge. */
+.dock {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 50;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  display: flex; gap: 4px; padding: 6px 10px; border-radius: 999px; background: var(--lab-dock);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.dock__item {
+  position: relative; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 999px;
+  color: var(--lab-dock-icon); text-decoration: none; transition: color 0.15s ease, background-color 0.15s ease;
+}
+.dock__item svg { width: 18px; height: 18px; }
+.dock__item:hover, .dock__item:focus-visible { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
+.dock__item:focus-visible { outline: 2px solid #ffffff; outline-offset: 1px; }
+.dock__item[aria-current='page'] { color: #ffffff; }
+.dock__item[aria-current='page']::after {
+  content: ''; position: absolute; bottom: 3px; left: 50%; width: 4px; height: 4px; margin-left: -2px;
+  border-radius: 50%; background: #ffffff;
+}
+.dock__tip {
+  position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%) translateY(4px);
+  background: var(--lab-dock); color: #ffffff; font-size: 0.7rem; padding: 3px 8px; border-radius: 6px;
+  white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.dock__item:hover .dock__tip, .dock__item:focus-visible .dock__tip { opacity: 1; transform: translateX(-50%); }
+/* Room under the page so the dock never covers the last controls. */
+#main-content { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+
+/* Dynamic button: the width follows the label, which crossfades. */
+.dyn-button { overflow: hidden; white-space: nowrap; transition: width 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), background-color 0.15s ease, transform 0.08s ease; }
+.dyn-button__label { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; width: max-content; animation: dyn-in 0.2s ease; }
+@keyframes dyn-in { from { opacity: 0; filter: blur(3px); transform: translateY(3px); } }
+
+/* Logo trace loader: a P mark that draws itself, then fills. */
+.trace-loader { width: 18px; height: 18px; vertical-align: -3px; margin-right: 0.4rem; }
+.trace-loader path { fill: transparent; stroke: currentColor; stroke-width: 1.6; stroke-dasharray: 80; stroke-dashoffset: 80; animation: trace 1.4s ease infinite; }
+@keyframes trace { 60% { stroke-dashoffset: 0; fill: transparent; } 85%, 100% { stroke-dashoffset: 0; fill: currentColor; } }
+
+/* Ticket: the selected space's details, in the space's state colour, with a perforated stub. */
+.ticket {
+  --ticket: var(--ticket-free);
+  position: relative; margin-top: 0.75rem; max-width: 22rem; padding: 1rem 1rem 0.85rem; color: #ffffff;
+  background: var(--ticket); border-radius: 6px; box-shadow: 0 20px 40px -20px rgba(0, 0, 0, 0.35);
+  -webkit-mask: radial-gradient(circle 9px at 0 calc(100% - 3.2rem), transparent 98%, #000),
+    radial-gradient(circle 9px at 100% calc(100% - 3.2rem), transparent 98%, #000);
+  -webkit-mask-composite: source-in;
+  mask: radial-gradient(circle 9px at 0 calc(100% - 3.2rem), transparent 98%, #000) intersect,
+    radial-gradient(circle 9px at 100% calc(100% - 3.2rem), transparent 98%, #000);
+  animation: ticket-in 0.3s cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+@keyframes ticket-in { from { opacity: 0; transform: translateY(6px) rotate(-1deg); } }
+.ticket--occupied { --ticket: var(--ticket-occupied); }
+.ticket--unknown { --ticket: var(--ticket-unknown); }
+.ticket--closed { --ticket: var(--ticket-closed); }
+.ticket__row {
+  display: flex; justify-content: space-between; gap: 0.5rem; font-family: var(--lab-mono); font-size: 0.62rem;
+  letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.9; padding-right: 2.2rem;
+}
+.ticket__label { margin-top: 0.75rem; font-family: var(--lab-num); font-weight: 600; font-size: 2.4rem; line-height: 1; }
+.ticket__state { font-weight: 600; margin-top: 0.2rem; }
+.ticket__details { margin: 0.6rem 0 0; font-size: 0.82rem; line-height: 1.45; }
+.ticket__perf { border-top: 1.5px dashed rgba(255, 255, 255, 0.6); margin: 0.9rem -1rem 0.6rem; }
+.ticket__stub { padding-right: 0; }
+.ticket__close {
+  position: absolute; top: 0.25rem; right: 0.25rem; min-width: 44px; min-height: 44px; border: 0; background: none;
+  color: #ffffff; font-size: 1.2rem; cursor: pointer; border-radius: 8px;
+}
+.ticket__close:focus-visible { outline: 2px solid #ffffff; outline-offset: -4px; }
+
+/* Hold to confirm: the fill follows a held press, releasing rolls it back. */
+.hold-dialog-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1rem;
+  background: color-mix(in srgb, var(--g1) 55%, transparent); backdrop-filter: blur(2px);
+}
+.hold-dialog {
+  width: min(24rem, 100%); background: var(--card); border: 1px solid var(--g4); border-radius: 14px;
+  padding: 1rem 0.5rem 0.5rem; box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.4);
+  animation: hold-pop 0.25s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+@keyframes hold-pop { from { transform: scale(0.96); opacity: 0; } }
+.hold-dialog h2 { margin: 0; padding: 0 0.5rem; font-size: 0.95rem; }
+.hold-dialog p { margin: 0.3rem 0 0.9rem; padding: 0 0.5rem; font-size: 0.85rem; color: var(--muted); }
+.hold-dialog__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.hold-button {
+  position: relative; overflow: hidden; min-height: 44px; border-radius: 9px; border: 1px solid var(--lab-danger-line);
+  background: var(--lab-danger-soft); color: var(--lab-danger); font: inherit; font-weight: 500; cursor: pointer;
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
+.hold-button__fill {
+  position: absolute; inset: 0; background: var(--lab-danger); transform-origin: left; transform: scaleX(0);
+  transition: transform 0.3s ease;
+}
+.hold-button--holding .hold-button__fill { transform: scaleX(1); transition: transform var(--hold-ms, 900ms) linear; }
+.hold-button__text { position: relative; }
+.hold-button--holding .hold-button__text { color: #ffffff; transition: color 0.2s ease 0.15s; }
+
+/* Detent knob: a stepped dial for zoom. */
+.detent-knob {
+  --deg: 0deg; position: relative; width: 40px; height: 40px; border-radius: 50%; flex: none; cursor: grab;
+  touch-action: none; background: radial-gradient(circle at 50% 35%, #2b2b2b, #0d0d0d 70%);
+  box-shadow: 0 4px 10px -3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.detent-knob:active { cursor: grabbing; }
+.detent-knob__cap {
+  position: absolute; inset: 7px; border-radius: 50%; transform: rotate(var(--deg));
+  background: radial-gradient(circle at 50% 30%, #333333, #161616);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.6);
+  transition: transform 0.18s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.detent-knob__cap::after {
+  content: ''; position: absolute; left: 50%; top: 4px; width: 2px; height: 7px; margin-left: -1px; border-radius: 2px;
+  background: #ff8a2a; box-shadow: 0 0 6px #ff8a2a;
+}
+.detent-knob__led { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px; border-radius: 50%; background: #3a3a3a; }
+.detent-knob__led--on { background: #ff9a3c; box-shadow: 0 0 4px #ff8a2a; }
+.detent-knob:focus-visible { outline: 2px solid var(--g9); outline-offset: 3px; }
+.schematic-zoom { font-family: var(--lab-mono); font-size: 0.75rem; min-width: 3.5em; text-align: center; }
+
+/* Magnetic drop zone: leans toward an incoming file, then settles into a ready state. */
+.drop-zone {
+  display: flex; flex-direction: column; align-items: center; gap: 0.3rem; padding: 1.25rem 1rem; text-align: center;
+  border: 1px solid var(--g4); border-radius: 12px; cursor: pointer; font-weight: 400;
+  background-color: var(--g2); background-image: radial-gradient(var(--g5) 1px, transparent 1px); background-size: 14px 14px;
+  transition: transform 0.25s cubic-bezier(0.3, 1.4, 0.5, 1), border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.drop-zone:focus-within { outline: 2px solid var(--g9); outline-offset: 2px; }
+.drop-zone--hot { border-color: var(--g8); background-color: var(--card); box-shadow: 0 12px 30px -16px rgba(0, 0, 0, 0.35); }
+.drop-zone__label { align-self: flex-start; font-weight: 500; }
+.drop-zone__icon {
+  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--muted);
+  border: 1px solid var(--g4); border-bottom-width: 2px; background: var(--card); box-shadow: var(--lab-small-shadow);
+}
+.drop-zone__icon svg { width: 16px; height: 16px; }
+.drop-zone--ready .drop-zone__icon { background: var(--plenty); border-color: var(--plenty); color: #ffffff; }
+.drop-zone__title { font-weight: 500; font-size: 0.9rem; overflow-wrap: anywhere; }
+.drop-zone__hint { font-size: 0.78rem; color: var(--muted); }
+
+/* Scroll fade list: the edges fade only where there is more to scroll. */
+.scroll-fade {
+  max-height: 16rem; overflow: auto; border: 1px solid var(--g4); border-radius: 12px; background: var(--card); padding: 4px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent 100%);
+}
+.scroll-fade .validation-issues { margin: 0; }
+
+@media (max-width: 600px) {
+  .dock { padding: 5px 8px; }
+  .ticket { max-width: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button, .lot-row, .bar__fill, .dyn-button, .dyn-button__label, .ticket, .hold-dialog, .detent-knob__cap, .drop-zone,
+  .dock__item, .dock__tip { transition: none; animation: none; }
+  .trace-loader path { animation: none; stroke-dashoffset: 0; fill: currentColor; }
+}

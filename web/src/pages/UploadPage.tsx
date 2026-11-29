@@ -21,6 +21,7 @@ import {
   validateFile,
 } from '../lib/uploadValidation'
 import { useFetch } from '../lib/useFetch'
+import { MagneticDropZone } from '../components/lab/MagneticDropZone'
 
 type Outcome =
   | { kind: 'success'; imageId: string }
@@ -63,8 +64,7 @@ export function UploadPage() {
     setViewId('')
   }
 
-  async function onFileChange(e: ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0] ?? null
+  async function onFile(f: File | null) {
     const seq = ++fileSeq.current
     setOutcome(null)
     setProgress(null)
@@ -168,10 +168,13 @@ export function UploadPage() {
               ))}
             </select>
           </label>
-          <label>
-            Photo
-            <input type="file" accept="image/jpeg,image/png" onChange={onFileChange} />
-          </label>
+          <MagneticDropZone
+            label="Photo"
+            accept="image/jpeg,image/png"
+            hint="or click to browse · JPEG or PNG, up to 15 MB"
+            fileName={file?.name ?? null}
+            onFile={(f) => void onFile(f)}
+          />
           {fileError && (
             <p className="notice notice--error" role="alert">
               {fileError}

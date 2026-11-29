@@ -1,4 +1,5 @@
 import type { DraftLayout, Issue, ValidationReport } from './types'
+import { ScrollFade } from '../components/lab/ScrollFade'
 
 export interface ValidationPanelProps {
   /** The last validation, or null before the first Validate. */
@@ -62,14 +63,16 @@ export function ValidationPanel({ report, draft, onSelectSpace }: ValidationPane
       {summary && <p className="hint">{summary}</p>}
       {report.errors.length === 0 && report.warnings.length === 0 && <p className="validation-ok">No problems found.</p>}
       {(report.errors.length > 0 || report.warnings.length > 0) && (
-        <ul className="validation-issues">
-          {report.errors.map((issue, i) => (
-            <IssueRow key={`e${i}`} issue={issue} kind="error" labels={labels} onSelectSpace={onSelectSpace} />
-          ))}
-          {report.warnings.map((issue, i) => (
-            <IssueRow key={`w${i}`} issue={issue} kind="warning" labels={labels} onSelectSpace={onSelectSpace} />
-          ))}
-        </ul>
+        <ScrollFade>
+          <ul className="validation-issues">
+            {report.errors.map((issue, i) => (
+              <IssueRow key={`e${i}`} issue={issue} kind="error" labels={labels} onSelectSpace={onSelectSpace} />
+            ))}
+            {report.warnings.map((issue, i) => (
+              <IssueRow key={`w${i}`} issue={issue} kind="warning" labels={labels} onSelectSpace={onSelectSpace} />
+            ))}
+          </ul>
+        </ScrollFade>
       )}
     </section>
   )

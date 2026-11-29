@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, errorMessage } from '../api/client'
 import type { LotDetail, SnapshotDetail } from '../api/schemas'
+import { DynamicButton } from '../components/lab/DynamicButton'
+import { HoldToConfirm } from '../components/lab/HoldToConfirm'
 import { Main } from '../components/Main'
 import { useFetch } from '../lib/useFetch'
 import { ReferencePhotoPanel } from './ReferencePhotoPanel'
@@ -78,6 +80,9 @@ export function LotMappingPage() {
   const [checked, setChecked] = useState<{ report: ValidationReport; revision: number } | null>(null)
   const report = checked && !dirty && checked.revision === draft?.revision ? checked.report : null
   const [busy, setBusy] = useState<'validating' | 'publishing' | null>(null)
+  // Publish asks for a held press first (lab "Hold to Confirm"): it replaces the live layout.
+  const [confirmPublish, setConfirmPublish] = useState(false)
+  const closePublish = useCallback(() => setConfirmPublish(false), [])
   // Publishing scores the latest photo again against the new version: followed until it is done.
   const [rescore, setRescore] = useState<{ version: number; imageIds: string[] } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -265,14 +270,14 @@ export function LotMappingPage() {
             />
             <span>Autosave</span>
           </label>
-          <button
+          <DynamicButton
             type="button"
             className="button"
             onClick={onSave}
             disabled={!draft || saving || busy != null || isStale}
           >
             {saving && busy == null ? 'Saving…' : 'Save'}
-          </button>
+          </DynamicButton>
           <button
             type="button"
             className="button"
@@ -285,7 +290,7 @@ export function LotMappingPage() {
           <button
             type="button"
             className="button button--primary"
-            onClick={onPublish}
+            onClick={() => setConfirmPublish(true)}
             disabled={!draft || saving || busy != null || isStale || hasErrors}
             title={hasErrors ? 'Fix the errors in the validation report first' : undefined}
           >
@@ -294,6 +299,18 @@ export function LotMappingPage() {
         </div>
       </div>
 
+      {confirmPublish && (
+        <HoldToConfirm
+          title={`Publish ${lotName}?`}
+          message="Everyone sees the new layout straight away, and the latest photo is checked again against it."
+          holdLabel="Hold to publish"
+          onCancel={closePublish}
+          onConfirm={() => {
+            setConfirmPublish(false)
+            void onPublish()
+          }}
+        />
+      )}
       <p className="hint mapping-save-state" aria-live="polite">
         {draft && !isStale && (dirty ? 'Unsaved changes' : (savedNote ?? pageNote ?? `Revision ${draft.revision}`))}
       </p>
