@@ -38,7 +38,7 @@ export class ApiStack extends BaseStack {
             handler: 'parking_api.lambda_handler.handler',
             // Built by script/build_api.sh: parking_api, parking_core and their locked dependencies.
             code: lambda.Code.fromAsset(path.resolve(INFRA_ROOT, configString(stackConfig, 'CodePath', '.build/api'))),
-            // Completing a reference upload reads the whole photo (up to 15 MB) to hash and measure it.
+            // Completing a reference upload reads the whole photo (up to 50 MB) to hash and measure it.
             memorySize: configNumber(stackConfig, 'MemoryMb', 1024),
             // API Gateway gives up after 30 s.
             timeout: cdk.Duration.seconds(configNumber(stackConfig, 'TimeoutSeconds', 29)),
@@ -52,6 +52,14 @@ export class ApiStack extends BaseStack {
         this.handler.addToRolePolicy(tableReadWrite(this));
         // readWrite: publishing a layout stores its snapshot, and presigned PUT URLs carry this role's rights.
         for (const statement of photoBucketAccess(this, 'readWrite')) this.handler.addToRolePolicy(statement);
+        // A new reference photo replaces the old one, which is deleted unless a published layout still uses it.
+        this.handler.addToRolePolicy(
+            new iam.PolicyStatement({
+                sid: 'DeleteReplacedReferencePhotos',
+                actions: ['s3:DeleteObject'],
+                resources: [`arn:${this.partition}:s3:::${this.getParameter('PhotoBucketName')}/reference/*`],
+            }),
+        );
         this.handler.addToRolePolicy(
             new iam.PolicyStatement({ sid: 'EnqueueJobs', actions: ['sqs:SendMessage'], resources: [this.getParameter('JobQueueArn')] }),
         );

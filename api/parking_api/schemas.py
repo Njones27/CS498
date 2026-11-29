@@ -196,7 +196,7 @@ class LotStatusOut(CamelModel):
 
 
 class UploadRequest(CamelModel):
-    """Accepted types and the 15 MB cap are fixed in the contract (HDD §10); the matching
+    """Accepted types and the 50 MB cap are fixed in the contract (HDD §10); the matching
     settings exist for the presign policy and must agree with these."""
 
     lot_id: str

@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     """None keeps the photo's native resolution, as ACPDS was trained."""
 
     upload_url_ttl_seconds: int = 300
-    max_upload_bytes: int = 15 * 1024 * 1024
+    max_upload_bytes: int = 50 * 1024 * 1024
+    """Largest photo accepted, lot photo or reference. Drone frames of real lots run to ~30 MB.
+    The web app (web/src/lib/uploadValidation.ts) checks the same number before uploading."""
     allowed_upload_types: tuple[str, ...] = Field(default=("image/jpeg", "image/png"))
     cors_allowed_origins: tuple[str, ...] = Field(default=("http://localhost:5173",))
     """Browser origins allowed to PUT to presigned URLs; written to the bucket's CORS rules."""
@@ -101,6 +103,10 @@ class Settings(BaseSettings):
         if self.yolo_imgsz < 320 or self.yolo_imgsz % 32:
             raise ValueError("YOLO_IMGSZ must be a multiple of 32 and at least 320")
         return self
+
+    @property
+    def too_large_message(self) -> str:
+        return f"Photos must be {self.max_upload_bytes // (1024 * 1024)} MB or smaller"
 
     @property
     def cutoffs(self) -> Cutoffs:

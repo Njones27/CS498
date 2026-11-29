@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import timedelta
 
 from fastapi import APIRouter
 from parking_core import keys
+from parking_core.interfaces import ObjectStore, Repository
+from parking_core.layouts import read_version
 
 from ..deps import AdaptersDep, AdminDep, NowDep, SettingsDep, error
 from ..image_size import image_size
@@ -21,6 +24,8 @@ from ..schemas import ErrorResponse
 from ..upload_validation import validate_photo_type_and_size
 
 router = APIRouter(prefix="/admin/lots/{lot_id}/views/{view_id}/reference", tags=["admin"])
+
+log = logging.getLogger(__name__)
 
 _AUTH = {401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}}
 
@@ -105,7 +110,7 @@ def complete_reference_upload(
     # A presigned PUT cannot cap the body, so the reserved size proves nothing: check the stored
     # object before reading it. The whole object is then at most max_upload_bytes.
     if info.size_bytes > settings.max_upload_bytes:
-        raise error(409, "too_large", "Photos must be 15 MB or smaller")
+        raise error(409, "too_large", settings.too_large_message)
     media_type = info.content_type.split(";", 1)[0].strip().lower()
     if media_type not in settings.allowed_upload_types:
         raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
@@ -119,6 +124,7 @@ def complete_reference_upload(
     if size is None:
         raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
     width, height = size
+    previous_key = vp.reference_image_key
 
     # Only the photo fields: a draft save running now writes the outlines, and neither write may
     # put back the other's old value. Stalls rejected on the old photo don't apply to this one.
@@ -131,9 +137,29 @@ def complete_reference_upload(
         rejected_stalls=[],
     ):
         raise error(404, "not_found", "Viewpoint not found")
+    if previous_key is not None and previous_key != key:
+        delete_replaced_reference(repo, store, lot_id, previous_key)
 
     url = store.presign_get(key)
     return ReferenceCompleteResponse(
         view_id=view_id,
         reference_image=ReferenceImageInfo(url=url, width=width, height=height),
     )
+
+
+def delete_replaced_reference(repo: Repository, store: ObjectStore, lot_id: str, key: str) -> None:
+    """Delete the reference photo a new upload replaced, once the new one is stored and the
+    viewpoint points at it, so replaced photos do not pile up in the bucket.
+
+    A photo that any published version of the lot names is kept: the worker aligns lot photos
+    against the version they were queued with, and restoring a version brings its photos back
+    into the draft. Best effort, since the new photo is already in place: a failure is logged
+    and the old object is left behind.
+    """
+    try:
+        for version in repo.list_layout_versions(lot_id):
+            if any(v.reference_image_key == key for v in read_version(store, version).viewpoints):
+                return
+        store.delete(key)
+    except Exception:
+        log.warning("Could not delete replaced reference photo %s", key, exc_info=True)

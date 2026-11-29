@@ -2520,7 +2520,7 @@
         "type": "object"
       },
       "UploadRequest": {
-        "description": "Accepted types and the 15 MB cap are fixed in the contract (HDD \u00a710); the matching\nsettings exist for the presign policy and must agree with these.",
+        "description": "Accepted types and the 50 MB cap are fixed in the contract (HDD \u00a710); the matching\nsettings exist for the presign policy and must agree with these.",
         "properties": {
           "captureTime": {
             "format": "date-time",

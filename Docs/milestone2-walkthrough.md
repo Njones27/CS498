@@ -83,8 +83,8 @@ done
 cp ~/demo-photos/test-lot-1.jpg ~/demo-photos/lot-north.jpg
 # EXIF DateTimeOriginal (US-04 #1); pick a time earlier than now
 uv run python -c "from PIL import Image; im=Image.open('eval/fixtures/test-lot.jpg'); ex=im.getexif(); ex.get_ifd(0x8769)[36867]='2026:11:07 09:15:00'; im.save('$HOME/demo-photos/test-lot-exif.jpg', exif=ex, quality=95)"
-# Over 15 MB (US-04 #5)
-cp eval/fixtures/test-lot.jpg ~/demo-photos/big.jpg && head -c 16000000 /dev/zero >> ~/demo-photos/big.jpg
+# Over 50 MB (US-04 #5)
+cp eval/fixtures/test-lot.jpg ~/demo-photos/big.jpg && head -c 53000000 /dev/zero >> ~/demo-photos/big.jpg
 # Drone drifted: left 12% cut off (US-12 #2); ORB marks B-01, C-01, C-02, D-01 ... G-02 out of frame
 uv run python -c "from PIL import Image; im=Image.open('eval/fixtures/drone-lot.jpg'); w,h=im.size; im.crop((int(w*0.12),0,w,h)).save('$HOME/demo-photos/drone-lot-cropped.jpg', quality=92)"
 ```
@@ -186,7 +186,7 @@ Page: `/admin/upload` ("Upload photo"; fields Lot, Viewpoint, Photo, Capture tim
 - [ ] **#4 Wrong file type** `[stub]`. The file dialog only offers JPEG and PNG; drag
   `Docs/CV_processing_CS498.pdf` (or a .heic) onto the Photo input. Expect
   "Only JPEG or PNG photos are accepted"; Upload stays disabled, nothing in Snapshots.
-- [ ] **#5 File too large** `[stub]`. Choose `big.jpg`. Expect "Photos must be 15 MB or
+- [ ] **#5 File too large** `[stub]`. Choose `big.jpg`. Expect "Photos must be 50 MB or
   smaller" as soon as the file is selected (the story says on Upload; see Gaps G6); Upload
   stays disabled.
 - [ ] **#6 Capture time in the future** `[stub]`. Enter a time an hour ahead, press Upload.
@@ -477,7 +477,7 @@ during the walkthrough; strike it when fixed.
   under 2 s on campus Wi-Fi, US-01 #6) have no recorded runs with the conditions the NFRs ask
   for. The dev runner on a laptop is not the target setup.
 - **G6 Size check fires on file selection, not on Upload.** US-04 #5 says the message appears
-  when Upload is pressed; the page shows "Photos must be 15 MB or smaller" as soon as the file
+  when Upload is pressed; the page shows "Photos must be 50 MB or smaller" as soon as the file
   is chosen and keeps Upload disabled. Nothing is uploaded either way (the API repeats the check).
 - **G7 Draft edits are not saved automatically by default.** US-07 #1, #3, #7 and US-08 #3 say
   an edit "is saved to the draft"; with Autosave off (the default) edits are saved only on Save,

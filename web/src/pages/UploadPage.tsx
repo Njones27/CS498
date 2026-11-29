@@ -171,7 +171,7 @@ export function UploadPage() {
           <MagneticDropZone
             label="Photo"
             accept="image/jpeg,image/png"
-            hint="or click to browse · JPEG or PNG, up to 15 MB"
+            hint="or click to browse · JPEG or PNG, up to 50 MB"
             fileName={file?.name ?? null}
             onFile={(f) => void onFile(f)}
           />

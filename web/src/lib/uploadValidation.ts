@@ -1,10 +1,11 @@
 import type { UploadRequest } from '../api/schemas'
 
-export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+/** Matches max_upload_bytes in core/parking_core/settings.py, which the API enforces. */
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 export const ACCEPTED_TYPES: UploadRequest['contentType'][] = ['image/jpeg', 'image/png']
 
 export const WRONG_TYPE_MESSAGE = 'Only JPEG or PNG photos are accepted'
-export const TOO_LARGE_MESSAGE = 'Photos must be 15 MB or smaller'
+export const TOO_LARGE_MESSAGE = 'Photos must be 50 MB or smaller'
 export const FUTURE_TIME_MESSAGE = 'Capture time cannot be in the future'
 
 export function isAcceptedType(type: string): type is UploadRequest['contentType'] {

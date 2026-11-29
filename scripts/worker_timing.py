@@ -16,7 +16,7 @@ re-encoded, so every job has its own image id and bytes and ORB still has to mat
 
 Every lot is timed twice: at the fixture's size, and with the reference resized so its long
 edge is --photo-long-edge (default 4032, a 12 MP phone photo's long edge, well inside the
-15 MB upload limit) before the shift and re-encode. ACPDS runs at the photo's native
+50 MB upload limit) before the shift and re-encode. ACPDS runs at the photo's native
 resolution, so large photos are the expensive case; the stored reference stays fixture-size,
 as it would after an admin uploads a smaller reference. --photo-long-edge 0 skips them.
 
@@ -93,7 +93,7 @@ DEFAULT_LOTS = ("drone-lot", "pklot-ufpr04")
 LIMIT_S = 30.0
 DEFAULT_JOBS_PER_LOT = 10
 DEFAULT_PHOTO_LONG_EDGE = 4032
-"""A 12 MP phone photo is 4032 x 3024 and fits the 15 MB upload limit; the fixtures are
+"""A 12 MP phone photo is 4032 x 3024 and fits the 50 MB upload limit; the fixtures are
 1-4 MP. ACPDS runs at the photo's native resolution, so this is the expensive allowed input."""
 T0 = datetime(2026, 11, 1, tzinfo=UTC)
 UPLOADED_BY = "nfr1-timing"

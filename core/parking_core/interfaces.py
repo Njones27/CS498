@@ -51,6 +51,10 @@ class ObjectStore(Protocol):
 
     def presign_get(self, key: str, expires_seconds: int = 300) -> str: ...
 
+    def delete(self, key: str) -> None:
+        """Remove the object. Deleting a key that does not exist is not an error."""
+        ...
+
 
 class JobQueue(Protocol):
     def send(self, body: str) -> None: ...

@@ -44,7 +44,7 @@ passwords in a row and every one returned an ordinary 401.
 - [ ] Delete uploads that were never confirmed, or were rejected by the "complete" step. A
   cleanup job or an S3 lifecycle rule with object tags can do this for `raw/` and `reference/`.
 - [ ] Consider presigned POST with a `content-length-range` condition in place of presigned PUT,
-  so S3 itself refuses files over 15 MB.
+  so S3 itself refuses files over 50 MB.
 - [ ] Consider using the full SHA-256 in `reference_image_key` in `core/parking_core/keys.py`
   instead of the first 12 characters, so one reference photo can never overwrite another.
 

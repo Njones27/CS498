@@ -44,7 +44,7 @@ What is gated, so the number is not flattering:
 - Two photo sizes per lot, all in the one p95: the fixture's own (`drone-lot` 1982x2000,
   `pklot-ufpr04` 1280x720) and the reference resized to a 4032 px long edge
   (`--photo-long-edge`, default 4032; 0 skips it), the long edge of a 12 MP phone photo
-  and within the 15 MB upload limit (`drone-lot` becomes 3996x4032, 16 MP). The stored
+  and within the 50 MB upload limit (`drone-lot` becomes 3996x4032, 16 MP). The stored
   reference stays fixture-size; ORB matches at the reference's working size and outlines
   map as fractions, so the large photo aligns like the small one. Upscaled photos are
   smoother than real ones, so their JPEGs are smaller (1-2 MB) and may decode a bit faster.
