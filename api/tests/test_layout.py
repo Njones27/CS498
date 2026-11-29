@@ -988,3 +988,25 @@ def test_north_rotation_and_angled_stalls_are_saved_and_published(client, admin_
     body = as_body(get_draft(client, admin_headers))
     body["schematic"]["northDeg"] = 360
     assert put(client, admin_headers, body).status_code == 422
+
+
+def test_sync_off_is_saved_per_space_and_is_not_a_layout_change(client, admin_headers):
+    """The mapping editor's per-space sync switch is kept with the draft, on that space only, and
+    switching it alone changes nothing a driver sees."""
+    first = get_draft(client, admin_headers)["spaces"][0]["spaceId"]
+    assert all("unsynced" not in s for s in get_draft(client, admin_headers)["spaces"])
+
+    def sync_off(body):
+        space(body, first)["unsynced"] = True
+
+    draft = edit(client, admin_headers, sync_off)
+    assert space(draft, first)["unsynced"] is True
+    assert all("unsynced" not in s for s in draft["spaces"] if s["spaceId"] != first)
+    report = client.post("/admin/lots/test-lot/layout/draft/validate", headers=admin_headers).json()
+    assert first not in report["diff"]["changed"]
+
+    def sync_on(body):
+        space(body, first)["unsynced"] = False
+
+    draft = edit(client, admin_headers, sync_on)
+    assert "unsynced" not in space(draft, first)

@@ -652,6 +652,11 @@
           },
           "type": {
             "$ref": "#/components/schemas/SpaceType"
+          },
+          "unsynced": {
+            "description": "Mapping editor: the schematic and the photo outlines move independently for this space; absent when they are kept in step",
+            "title": "Unsynced",
+            "type": "boolean"
           }
         },
         "required": [

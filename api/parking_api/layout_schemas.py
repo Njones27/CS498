@@ -83,6 +83,15 @@ class DraftSpace(CamelModel):
             "(positive leans clockwise); absent for a square stall"
         ),
     )
+    # default_factory, like keep_crop, so the generated TS type keeps it optional.
+    unsynced: bool = Field(
+        default_factory=bool,
+        exclude_if=lambda v: not v,
+        description=(
+            "Mapping editor: the schematic and the photo outlines move independently for this space; "
+            "absent when they are kept in step"
+        ),
+    )
 
 
 class OutlineReviewOut(CamelModel):

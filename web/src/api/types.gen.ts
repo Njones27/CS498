@@ -752,6 +752,11 @@ export interface components {
              */
             spaceId: string;
             type: components["schemas"]["SpaceType"];
+            /**
+             * Unsynced
+             * @description Mapping editor: the schematic and the photo outlines move independently for this space; absent when they are kept in step
+             */
+            unsynced?: boolean;
         };
         /** DraftViewpoint */
         DraftViewpoint: {

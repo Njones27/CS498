@@ -27,7 +27,7 @@ import { straightenFoundCars } from './straighten'
 import { canDeleteSpace, removeSpaces } from './schematic/edits'
 import { fitGrid } from './schematic/grid'
 import { useStallFinder } from './useStallFinder'
-import { addSpaceFromOutline, followOutline, suggestOutline } from './sync'
+import { addSpaceFromOutline, followOutline, setSynced, suggestOutline } from './sync'
 import type {
   DraftLayout,
   DraftViewpoint,
@@ -744,6 +744,23 @@ export function ReferencePhotoPanel({
     stopBox.current = stop
   }
 
+  /**
+   * Sync on or off for these spaces only (setSynced): with it off, an outline moved here leaves the
+   * schematic alone, and the space moved on the schematic leaves its outline here. Nothing moves now.
+   */
+  const handleSync = (spaceIds: string[], on: boolean) => {
+    const next = setSynced(draft, spaceIds, on)
+    if (next === draft) return
+    commitOutlines(next)
+    const one = spaceIds.length === 1 ? draft.spaces.find((s) => s.spaceId === spaceIds[0]) : null
+    const who = one ? one.label.trim() || 'This space' : `${spaceIds.length} spaces`
+    setStatusNotice(
+      on
+        ? `Sync on for ${who}: the photo and the schematic move together again from here`
+        : `Sync off for ${who}: move it on the photo or the schematic and the other stays put`,
+    )
+  }
+
   /** Put the selected space's schematic box in the cell its outline is in on this photo (placeFromPhoto). */
   const handleMatchToPhoto = () => {
     if (!currentViewpoint || !selectedSpace || !grid) return
@@ -1380,6 +1397,8 @@ export function ReferencePhotoPanel({
                   strokeDasharray = '4 4'
                   strokeWidth = 1.75
                 }
+                // Sync off: drawn with long dashes, so it reads as loose from the schematic.
+                if (space?.unsynced && strokeDasharray === 'none') strokeDasharray = '10 5'
 
                 return (
                   <g
@@ -1760,6 +1779,18 @@ export function ReferencePhotoPanel({
                       <strong>{selectedSpace.label}</strong> outlined in {currentViewpoint.viewId}
                     </div>
                     <div className="ref-prompt__actions">
+                      <label
+                        className="schematic-check ref-sync"
+                        title="On: moving this outline moves the space on the schematic, and the other way round. Off: each moves on its own, so you can line one up with the other. Only this space changes."
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!selectedSpace.unsynced}
+                          onChange={(e) => handleSync([selectedSpace.spaceId], e.target.checked)}
+                          data-testid="photo-sync-toggle"
+                        />
+                        Sync with schematic
+                      </label>
                       {grid && (
                         <button
                           type="button"

@@ -79,6 +79,7 @@ def _space_out(s: ParkingSpace) -> DraftSpace:
         rect=DraftRect(x=s.rect.x, y=s.rect.y, w=s.rect.w, h=s.rect.h),
         retired=s.retired,
         skew_deg=s.skew_deg or None,
+        unsynced=s.unsynced,
     )
 
 
@@ -204,6 +205,7 @@ def put_draft(
             rect=Rect(x=s.rect.x, y=s.rect.y, w=s.rect.w, h=s.rect.h),
             retired=s.retired,
             skew_deg=s.skew_deg or None,
+            unsynced=s.unsynced,
         )
         for s in body.spaces
     )

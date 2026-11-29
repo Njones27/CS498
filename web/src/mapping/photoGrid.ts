@@ -64,8 +64,9 @@ function markers(draft: DraftLayout, view: DraftViewpoint, except?: string | Ite
   return draft.spaces.flatMap((s) => {
     const raw = view.outlines[s.spaceId]
     const p = parseLabel(s.label)
-    // A cut-off stall's outline (up to the photo's border) would skew its row's height and place.
-    if (s.retired || !raw || !p || skip.has(s.spaceId) || cutByBorder(raw)) return []
+    // A cut-off stall's outline (up to the photo's border) would skew its row's height and place; a
+    // space with sync off may sit anywhere on the photo while its label names its schematic cell.
+    if (s.retired || s.unsynced || !raw || !p || skip.has(s.spaceId) || cutByBorder(raw)) return []
     const outline = inProportion(view, raw)
     return [{ spaceId: s.spaceId, row: rowIndex(p.row), col: p.num - 1, outline, ...box(outline) }]
   })

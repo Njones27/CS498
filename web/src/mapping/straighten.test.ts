@@ -338,3 +338,84 @@ describe('straightenFromPhoto', () => {
     expect(r.draft.spaces.some((sp) => sp.spaceId === leftoverId)).toBe(true)
   })
 })
+
+describe('straightenFromPhoto numbers each section of rows from 01', () => {
+  /**
+   * A drone photo of a lot like the high school's, nearly straight down but turned `turnDeg`: rows run
+   * down the photo in four sections with drives between them. The left row starts two stalls higher
+   * than the double rows, the right one two stalls lower, and in the third section the right row starts
+   * a stall after the left one it backs onto.
+   */
+  function turnedLot(turnDeg: number): DraftLayout {
+    const [w, d] = [2.7, 5.5]
+    const rows: { x: number; y0: number; n: number }[] = [
+      { x: 0, y0: -2 * w, n: 16 },
+      { x: 20, y0: 0, n: 16 },
+      { x: 20 + d, y0: 0, n: 16 },
+      { x: 45, y0: 0, n: 15 },
+      { x: 45 + d, y0: w, n: 14 },
+      { x: 70, y0: 2 * w, n: 14 },
+    ]
+    const t = (turnDeg * Math.PI) / 180
+    const photo = ([x, y]: Point): Point => {
+      const [u, v] = [Math.cos(t) * x - Math.sin(t) * y, Math.sin(t) * x + Math.cos(t) * y]
+      return [(u + 10) / 100, (v + 15) / 60]
+    }
+    const spaces: DraftLayout['spaces'] = []
+    const outlines: Record<string, Outline> = {}
+    rows.forEach((r, i) => {
+      for (let k = 0; k < r.n; k++) {
+        const id = `r${i}s${k}`
+        const y = r.y0 + k * w
+        spaces.push({ spaceId: id, label: '', type: 'STANDARD', rect: { x: 20 + 60 * i, y: 20 + 30 * k, w: 50, h: 25 }, retired: false })
+        outlines[id] = ([[r.x, y], [r.x + d, y], [r.x + d, y + w], [r.x, y + w]] as Point[]).map(photo)
+      }
+    })
+    return {
+      lotId: 'hs-like',
+      revision: 1,
+      basedOnVersion: null,
+      updatedAt: '2026-11-29T12:00:00Z',
+      updatedBy: null,
+      schematic: { width: 1000, height: 800 },
+      spaces,
+      viewpoints: [{ viewId: 'V1', name: 'Overhead', referenceImage: { url: '/p', width: 8000, height: 4500 }, outlines, outlineReview: {} }],
+    }
+  }
+
+  /** Each photo row's first and last number, by the row it was drawn in. */
+  const spans = (before: DraftLayout, after: DraftLayout) => {
+    const out = new Map<number, number[]>()
+    for (const s of after.spaces) {
+      if (!before.spaces.some((b) => b.spaceId === s.spaceId)) continue
+      const row = Number(s.spaceId.slice(1, s.spaceId.indexOf('s')))
+      out.set(row, [...(out.get(row) ?? []), Number(s.label.split('-')[1])])
+    }
+    return [...out].sort((a, b) => a[0] - b[0]).map(([, nums]) => [Math.min(...nums), Math.max(...nums)])
+  }
+
+  it.each([0, 2, -3])('turned %s degrees', (deg) => {
+    const lot = turnedLot(deg)
+    const r = ok(straightenFromPhoto(lot, 'V1'))
+    expect(r.rows).toBe(6)
+    const [m, l, k, d, c, a] = spans(lot, r.draft)
+    // Every row is numbered without a gap, and every section's first stall is 01.
+    for (const [span, n] of [[m, 16], [l, 16], [k, 16], [d, 15], [c, 14], [a, 14]] as const) expect(span[1] - span[0] + 1).toBe(n)
+    expect([m[0], Math.min(l[0], k[0]), Math.min(d[0], c[0]), a[0]]).toEqual([1, 1, 1, 1])
+    // Back to back rows still line up: the one starting a stall later is a number further on (from
+    // whichever end the map counts).
+    expect(l[0]).toBe(k[0])
+    expect(Math.abs(d[0] - c[0]) + Math.abs(d[1] - c[1])).toBe(1)
+    expect(duplicateLabelIds(r.draft.spaces).size).toBe(0)
+    expectOnGrid(r.draft)
+  })
+
+  it('from the lot\'s first stall instead, for stalls seen from cars', () => {
+    const lot = turnedLot(0)
+    const r = ok(straightenFromPhoto(lot, 'V1', { numberFrom: 'lot' }))
+    // Counted from the left row's first stall, the others start further on.
+    const starts = spans(lot, r.draft).map(([first]) => first)
+    expect(Math.min(...starts)).toBe(1)
+    expect(starts.filter((n) => n > 1).length).toBeGreaterThanOrEqual(3)
+  })
+})

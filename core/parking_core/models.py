@@ -132,6 +132,9 @@ class ParkingSpace(CamelModel):
     """Angled parking: how far the stall's sides lean from square to its row, in degrees
     (45 for 45-degree stalls; positive leans clockwise). None or 0 is a square stall. The map
     draws the stall as a parallelogram on `rect`'s row edge; `rect` is still its cell."""
+    unsynced: bool = Field(default=False, exclude_if=lambda v: not v)
+    """Mapping editor only: moving this space on the schematic leaves its photo outlines where they
+    are, and moving an outline leaves the schematic. False (left out) for a space kept in step."""
 
 
 class OutlineSource(StrEnum):
