@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, errorMessage } from '../api/client'
+import { forgetUnsavedCrop } from './crop'
 import { forgetRejected } from './proposals'
 import type { DraftLayout, DraftLayoutUpdate, ReferenceImage, UploadedReference } from './types'
 
@@ -57,12 +58,14 @@ export function toDraftUpdate(draft: DraftLayout): DraftLayoutUpdate {
     revision: draft.revision,
     schematic: draft.schematic,
     spaces: draft.spaces,
-    viewpoints: draft.viewpoints.map(({ viewId, name, outlines, outlineReview, rejectedStalls }) => ({
+    viewpoints: draft.viewpoints.map(({ viewId, name, outlines, outlineReview, rejectedStalls, crop, keepCrop }) => ({
       viewId,
       name,
       outlines,
       outlineReview,
       rejectedStalls: rejectedStalls ?? [],
+      crop: crop ?? null,
+      keepCrop: keepCrop ?? false,
     })),
   }
 }
@@ -322,10 +325,12 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
     refsRef.current += 1
     const apply = (d: DraftLayout) => {
       const withRefs = withReferenceImages(d, refs)
-      return newPhotoView ? forgetRejected(withRefs, newPhotoView) : withRefs
+      return newPhotoView ? forgetUnsavedCrop(forgetRejected(withRefs, newPhotoView), newPhotoView) : withRefs
     }
-    const hadRejected = (local.viewpoints.find((v) => v.viewId === newPhotoView)?.rejectedStalls?.length ?? 0) > 0
-    if (hadRejected) {
+    const photoView = local.viewpoints.find((v) => v.viewId === newPhotoView)
+    const hadRejected = (photoView?.rejectedStalls?.length ?? 0) > 0
+    const hadUnsavedCrop = Boolean(photoView?.crop && !photoView.keepCrop)
+    if (hadRejected || hadUnsavedCrop) {
       // The server cleared them with the new photo, but a save carrying the old list may have
       // landed after that (or still be on its way): count the clearing as an edit, so one more
       // save sends it.

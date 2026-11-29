@@ -124,8 +124,10 @@ class DraftViewpoint(CamelModel):
         default=None,
         description="The part of the reference photo that shows the lot; null is the whole photo",
     )
+    # default_factory, like rejected_stalls, so the generated TS type keeps it optional.
     keep_crop: bool = Field(
-        default=False, description="Apply the crop to future reference photos of this viewpoint"
+        default_factory=bool,
+        description="Apply the crop to future reference photos of this viewpoint",
     )
 
 
@@ -156,7 +158,7 @@ class DraftViewpointIn(CamelModel):
         default=None, description="Left as stored when the body does not carry it"
     )
     keep_crop: bool = Field(
-        default=False, description="Left as stored when the body does not carry it"
+        default_factory=bool, description="Left as stored when the body does not carry it"
     )
 
 

@@ -602,6 +602,22 @@ export interface components {
          * @enum {string}
          */
         ClosureReason: "CONSTRUCTION" | "EVENT" | "MAINTENANCE" | "RESERVED";
+        /**
+         * Crop
+         * @description The part of a reference photo that shows the lot, as fractions of the photo (0..1).
+         *     Find stalls looks only inside it, so roofs, roads and fields around the lot cannot add
+         *     false stalls, and a smaller area is searched faster.
+         */
+        Crop: {
+            /** H */
+            h: number;
+            /** W */
+            w: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
         /** DraftErrorResponse */
         DraftErrorResponse: {
             /**
@@ -739,6 +755,13 @@ export interface components {
         };
         /** DraftViewpoint */
         DraftViewpoint: {
+            /** @description The part of the reference photo that shows the lot; null is the whole photo */
+            crop?: components["schemas"]["Crop"] | null;
+            /**
+             * Keepcrop
+             * @description Apply the crop to future reference photos of this viewpoint
+             */
+            keepCrop?: boolean;
             /** Name */
             name: string;
             /** Outlinereview */
@@ -773,6 +796,13 @@ export interface components {
          * @description A viewpoint in a draft save. The reference photo is set only by its own endpoints.
          */
         DraftViewpointIn: {
+            /** @description Left as stored when the body does not carry it */
+            crop?: components["schemas"]["Crop"] | null;
+            /**
+             * Keepcrop
+             * @description Left as stored when the body does not carry it
+             */
+            keepCrop?: boolean;
             /** Name */
             name: string;
             /** Outlinereview */
@@ -1130,6 +1160,11 @@ export interface components {
              * @enum {string}
              */
             status: "SCHEDULED" | "ACTIVE" | "ENDED";
+        };
+        /** ProposalRequest */
+        ProposalRequest: {
+            /** @description Look only inside this part of the photo; left out, the viewpoint's saved crop */
+            crop?: components["schemas"]["Crop"] | null;
         };
         /**
          * ProposalRunOut
@@ -2658,7 +2693,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProposalRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

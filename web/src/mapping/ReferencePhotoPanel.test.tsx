@@ -1208,4 +1208,52 @@ describe('ReferencePhotoPanel (US-08)', () => {
       expect(screen.queryByTestId('suggested-outline')).not.toBeInTheDocument()
     })
   })
+
+  describe('crop', () => {
+    it('crops the photo to the lot and saves the crop for future uploads when asked', async () => {
+      const { onChange, onSave, user } = renderPanel()
+      await user.click(screen.getByTestId('crop-btn'))
+      expect(screen.getByTestId('crop-bar')).toHaveTextContent('Drag a box over the parking lot')
+      expect(screen.getByTestId('apply-crop')).toBeDisabled()
+
+      const svg = screen.getByTestId('photo-svg')
+      // The test layout is 500 px square: 50..450 px across and 100..400 px down.
+      fireEvent.pointerDown(svg, { clientX: 50, clientY: 100, button: 0 })
+      fireEvent.pointerMove(window, { clientX: 450, clientY: 400 })
+      fireEvent.pointerUp(window)
+      fireEvent.click(svg, { clientX: 450, clientY: 400 }) // the click after a crop drag places no corner
+      expect(screen.getByTestId('photo-crop')).toBeInTheDocument()
+
+      await user.click(screen.getByTestId('keep-crop'))
+      await user.click(screen.getByTestId('apply-crop'))
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const v1 = onChange.mock.calls[0][0].viewpoints.find((v: { viewId: string }) => v.viewId === 'V1')!
+      expect(v1.crop).toEqual({ x: 0.1, y: 0.2, w: 0.8, h: 0.6 })
+      expect(v1.keepCrop).toBe(true)
+      expect(v1.outlines).toEqual(rylanDraftFixture.viewpoints[0].outlines) // outlines untouched
+      expect(onSave).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('crop-bar')).not.toBeInTheDocument()
+    })
+
+    it('shows a saved crop, clears it, and sends it with Find stalls', async () => {
+      const fetchMock = mockFetch({
+        'POST /admin/lots/test-lot/views/V1/proposals': { status: 202, body: { ...RUN, status: 'QUEUED', stalls: [] } },
+      })
+      const draft = structuredClone(rylanDraftFixture)
+      draft.viewpoints[0].crop = { x: 0.1, y: 0.2, w: 0.8, h: 0.6 }
+      draft.viewpoints[0].keepCrop = true
+      const { onChange, user } = renderPanel({ draft })
+      expect(screen.getByTestId('photo-crop')).toBeInTheDocument()
+
+      await user.click(screen.getByTestId('find-stalls-btn'))
+      const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/proposals'))!
+      expect(JSON.parse(String(init?.body))).toEqual({ crop: { x: 0.1, y: 0.2, w: 0.8, h: 0.6 } })
+
+      await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByRole('button', { name: 'Clear crop' }))
+      const v1 = onChange.mock.calls[0][0].viewpoints[0]
+      expect(v1.crop).toBeNull()
+      expect(v1.keepCrop).toBe(false)
+    })
+  })
 })

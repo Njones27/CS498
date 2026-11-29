@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, errorMessage } from '../api/client'
+import type { Crop } from './crop'
 import type { ProposalRun, ProposedStall } from './proposals'
 
 /** How often the page asks whether the proposer has finished. */
@@ -20,7 +21,7 @@ export const proposalsPath = (lotId: string, viewId: string) =>
   `/admin/lots/${encodeURIComponent(lotId)}/views/${encodeURIComponent(viewId)}/proposals`
 
 /**
- * Find stalls on a viewpoint's reference photo (HDD §4.6): ask the API for a proposer run, poll it every
+ * Find stalls on a viewpoint's reference photo (HDD §4.6), inside its crop when it has one: ask the API for a proposer run, poll it every
  * POLL_MS, and hand the stalls to `onStalls` once it completes. A run already going for this photo (409
  * proposal_running, e.g. from another tab) is followed rather than started again. Switching lot or view
  * stops following; the run itself carries on in the worker.
@@ -71,12 +72,13 @@ export function useStallFinder(
     }
   }, [running])
 
-  const find = useCallback(async () => {
+  /** Start a run. With a crop it looks only inside it; without, the API uses the viewpoint's saved crop. */
+  const find = useCallback(async (crop?: Crop | null) => {
     if (!viewId || running) return
     const base = { phase: 'running' as const, lotId, viewId, tick: 0 }
     setTracked({ ...base, runId: null })
     try {
-      const run = await api.post<ProposalRun>(proposalsPath(lotId, viewId))
+      const run = await api.post<ProposalRun>(proposalsPath(lotId, viewId), crop ? { crop } : undefined)
       setTracked({ ...base, runId: run.runId })
     } catch (e) {
       if (e instanceof ApiError && e.code === 'proposal_running') {

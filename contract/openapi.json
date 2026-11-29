@@ -678,7 +678,6 @@
             "description": "The part of the reference photo that shows the lot; null is the whole photo"
           },
           "keepCrop": {
-            "default": false,
             "description": "Apply the crop to future reference photos of this viewpoint",
             "title": "Keepcrop",
             "type": "boolean"
@@ -783,7 +782,6 @@
             "description": "Left as stored when the body does not carry it"
           },
           "keepCrop": {
-            "default": false,
             "description": "Left as stored when the body does not carry it",
             "title": "Keepcrop",
             "type": "boolean"
