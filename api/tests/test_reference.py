@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from parking_api.image_size import image_size
 from parking_api.main import create_app
 from parking_core import keys
+from parking_core.models import Crop
 from parking_core.settings import Settings
 
 from .conftest import NOW, token
@@ -519,3 +520,20 @@ def test_testonly_route_disabled_in_prod(settings, adapters):
     prod_client = TestClient(prod_app)
     r = prod_client.get("/_test/objects/reference/test-lot/V1/somephoto.jpg")
     assert r.status_code == 404
+
+
+def test_a_new_photo_keeps_a_crop_saved_for_future_uploads(client, admin_headers, adapters):
+    repo = adapters.repository
+    crop = Crop(x=0.1, y=0.2, w=0.5, h=0.6)
+    repo.update_viewpoint("test-lot", "V1", crop=crop, keep_crop=True)
+    assert _complete(client, admin_headers, _stored(adapters, SAMPLE_BYTES)).status_code == 200
+    assert repo.get_viewpoint("test-lot", "V1").crop == crop
+    # Another viewpoint's crop is its own: a different camera position frames the lot differently
+    assert repo.get_viewpoint("test-lot", "V2").crop is None
+
+
+def test_a_new_photo_drops_a_crop_not_saved_for_future_uploads(client, admin_headers, adapters):
+    repo = adapters.repository
+    repo.update_viewpoint("test-lot", "V1", crop=Crop(x=0.1, y=0.2, w=0.5, h=0.6))
+    assert _complete(client, admin_headers, _stored(adapters, SAMPLE_BYTES)).status_code == 200
+    assert repo.get_viewpoint("test-lot", "V1").crop is None

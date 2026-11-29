@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 from pydantic.alias_generators import to_camel
 
 Point = tuple[FiniteFloat, FiniteFloat]
@@ -81,6 +81,23 @@ class Rect(CamelModel):
     y: FiniteFloat
     w: FiniteFloat
     h: FiniteFloat
+
+
+class Crop(CamelModel):
+    """The part of a reference photo that shows the lot, as fractions of the photo (0..1).
+    Find stalls looks only inside it, so roofs, roads and fields around the lot cannot add
+    false stalls, and a smaller area is searched faster."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _inside(self) -> Crop:
+        if self.x + self.w > 1 + 1e-6 or self.y + self.h > 1 + 1e-6:
+            raise ValueError("crop must lie inside the photo")
+        return self
 
 
 class Schematic(CamelModel):
@@ -160,6 +177,12 @@ class Viewpoint(CamelModel):
     """Stalls an admin rejected when Find stalls proposed them, as their outlines on the reference
     image, so a later Find stalls doesn't propose them again. Left out when empty, so viewpoints
     without any store and serialize as before."""
+    crop: Crop | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The part of the reference photo that shows the lot; None is the whole photo."""
+    keep_crop: bool = Field(default=False, exclude_if=lambda v: not v)
+    """Apply `crop` to future reference photos of this viewpoint ("save crop for future
+    uploads?"). A crop belongs to one viewpoint because it frames that camera position. Without
+    it, a new reference photo starts uncropped."""
 
 
 class PublishedLayout(CamelModel):
@@ -443,6 +466,8 @@ class ProposalRun(CamelModel):
     error: str | None = None
     model_version: str | None = None
     proposals: list[ProposedStall] = Field(default_factory=list)
+    crop: Crop | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The crop the run was asked with: the worker looks only inside it."""
 
 
 def check_proposal_run_fields(fields: dict[str, object]) -> None:

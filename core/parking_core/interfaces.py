@@ -16,6 +16,7 @@ from .models import (
     CarBox,
     ClaimResult,
     Closure,
+    Crop,
     DraftMeta,
     JobStatus,
     LayoutVersion,
@@ -228,4 +229,7 @@ class LayoutProposer(Protocol):
 
     model_version: str
 
-    def propose(self, image: bytes) -> list[ProposedStall]: ...
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
+        """Stalls on the photo, looking only inside ``crop`` when given (the part that shows
+        the lot); outlines are fractions of the whole photo either way."""
+        ...

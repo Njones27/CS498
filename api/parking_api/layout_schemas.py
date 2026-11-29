@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Annotated
 
 from parking_core.layouts import ValidationReport
-from parking_core.models import CamelModel, OutlineSource, OutlineStatus, SpaceType
+from parking_core.models import CamelModel, Crop, OutlineSource, OutlineStatus, SpaceType
 from pydantic import Field, FiniteFloat, model_validator
 
 from .schemas import ErrorResponse
@@ -120,6 +120,13 @@ class DraftViewpoint(CamelModel):
         default_factory=list,
         description="Stalls an admin rejected when Find stalls proposed them; it skips them",
     )
+    crop: Crop | None = Field(
+        default=None,
+        description="The part of the reference photo that shows the lot; null is the whole photo",
+    )
+    keep_crop: bool = Field(
+        default=False, description="Apply the crop to future reference photos of this viewpoint"
+    )
 
 
 class DraftLayout(CamelModel):
@@ -145,6 +152,12 @@ class DraftViewpointIn(CamelModel):
     outlines: dict[str, Outline] = Field(default_factory=dict)
     outline_review: dict[str, OutlineReviewOut] = Field(default_factory=dict)
     rejected_stalls: list[Outline] = Field(default_factory=list, max_length=MAX_REJECTED_STALLS)
+    crop: Crop | None = Field(
+        default=None, description="Left as stored when the body does not carry it"
+    )
+    keep_crop: bool = Field(
+        default=False, description="Left as stored when the body does not carry it"
+    )
 
 
 class DraftLayoutUpdate(CamelModel):

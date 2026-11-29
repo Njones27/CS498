@@ -128,14 +128,16 @@ def complete_reference_upload(
 
     # Only the photo fields: a draft save running now writes the outlines, and neither write may
     # put back the other's old value. Stalls rejected on the old photo don't apply to this one.
-    if not repo.update_viewpoint(
-        lot_id,
-        view_id,
-        reference_image_key=key,
-        image_width=width,
-        image_height=height,
-        rejected_stalls=[],
-    ):
+    # A crop carries over only when the admin saved it for future uploads.
+    photo_fields: dict[str, object] = {
+        "reference_image_key": key,
+        "image_width": width,
+        "image_height": height,
+        "rejected_stalls": [],
+    }
+    if not vp.keep_crop:
+        photo_fields["crop"] = None
+    if not repo.update_viewpoint(lot_id, view_id, **photo_fields):
         raise error(404, "not_found", "Viewpoint not found")
     if previous_key is not None and previous_key != key:
         delete_replaced_reference(repo, store, lot_id, previous_key)

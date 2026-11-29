@@ -22,13 +22,15 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 from parking_core.layouts import is_valid_quad
-from parking_core.models import ProposedStall, Rect, touches_photo_edge
+from parking_core.models import Crop, ProposedStall, Rect, touches_photo_edge
 
 from ..scorers.acpds_yolo import CarDetector, Detection, decode_photo
 from . import rows as R
 from .angled import car_stalls, paint_misses_cars, parked_cars
 from .cars import Car, car_boxes, to_frame
+from .crop import crop_box, uncrop
 from .frame import Frame, make_frame
+from .ground import GroundFrame, ground_frame
 from .lines import divider_angle, paint_mask, segments, stroke_width
 
 ALGO_VERSION = "proposer-1"
@@ -62,10 +64,13 @@ class LayoutProposerImpl:
         self.car_detector = car_detector
         self.model_version = f"{ALGO_VERSION}|lines" + ("+cars" if car_detector else "")
 
-    def propose(self, image: bytes) -> list[ProposedStall]:
-        bgr = decode_photo(image)
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
+        photo = decode_photo(image)
+        height, width = photo.shape[:2]
+        box = crop_box(crop, width, height)
+        bgr = photo[box[1] : box[3], box[0] : box[2]]
         detections = self.car_detector(bgr) if self.car_detector is not None else []
-        return propose_stalls(bgr, detections)
+        return uncrop(propose_stalls(bgr, detections), box, width, height)
 
 
 def evidence(stall: R.FrameStall) -> float:
@@ -133,18 +138,25 @@ def _fit_depths(frame: Frame, bands: list[R.Band], vert: np.ndarray, stroke: flo
     return depth
 
 
-def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.FrameStall]]]:
+def find_rows(
+    bgr: np.ndarray, boxes: np.ndarray
+) -> tuple[Frame | GroundFrame, list[list[R.FrameStall]]]:
     """Stall rows in the divider frame, from the paint and the car boxes (photo px)."""
     height, width = bgr.shape[:2]
     side = max(height, width)
     mask = paint_mask(bgr)
     stroke = stroke_width(mask)
-    angle = divider_angle(segments(mask), stroke, side)
+    segs = segments(mask)
+    angle = divider_angle(segs, stroke, side)
     if angle is None and len(boxes):
         # No paint: cars park along the stall's depth, so dividers run along the boxes' long side.
         tall = np.median(boxes[:, 3] - boxes[:, 1]) >= np.median(boxes[:, 2] - boxes[:, 0])
         angle = 90.0 if tall else 0.0
-    frame = make_frame(angle, width, height)
+    # A photo taken at an angle: undo its perspective so stalls are rectangles again (else
+    # the plain rotation, as for a photo from straight above).
+    frame: Frame | GroundFrame = ground_frame(segs, stroke, width, height) or make_frame(
+        angle, width, height
+    )
     cars = to_frame(boxes, frame)
     vert, horiz = R.stroke_masks(frame.warp(mask), stroke, side)
     vert = R.mask_cars(vert, cars, stroke)

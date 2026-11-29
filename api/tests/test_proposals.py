@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from parking_core.models import ProposalStatus, ProposedStall, Rect, Viewpoint
+from parking_core.models import Crop, ProposalStatus, ProposedStall, Rect, Viewpoint
 from parking_worker.aligners.identity import IdentityAligner
 from parking_worker.poller import run_once
 from parking_worker.scorers import StubScorer
@@ -28,7 +28,7 @@ STALL = ProposedStall(
 class FakeProposer:
     model_version = "fake-proposer"
 
-    def propose(self, image: bytes) -> list[ProposedStall]:
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
         return [STALL]
 
 
@@ -170,3 +170,29 @@ def test_proposed_outline_evidence_survives_a_draft_save(client, admin_headers):
     # And the pending proposal blocks publishing until reviewed.
     report = client.post("/admin/lots/test-lot/layout/draft/validate", headers=admin_headers).json()
     assert any(e["code"] == "pending_proposals" for e in report["errors"])
+
+
+class CropRecorder(FakeProposer):
+    def __init__(self) -> None:
+        self.crops: list[Crop | None] = []
+
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
+        self.crops.append(crop)
+        return [STALL]
+
+
+def test_find_stalls_looks_inside_the_crop_it_was_sent(client, admin_headers, adapters, settings):
+    recorder = CropRecorder()
+    crop = {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6}
+    assert client.post(URL, headers=admin_headers, json={"crop": crop}).status_code == 202
+    work(adapters, settings, recorder)
+    assert recorder.crops == [Crop(**crop)]
+
+
+def test_find_stalls_falls_back_to_the_viewpoints_crop(client, admin_headers, adapters, settings):
+    recorder = CropRecorder()
+    saved = Crop(x=0.0, y=0.5, w=1.0, h=0.5)
+    adapters.repository.update_viewpoint("test-lot", "V1", crop=saved)
+    assert client.post(URL, headers=admin_headers).status_code == 202
+    work(adapters, settings, recorder)
+    assert recorder.crops == [saved]

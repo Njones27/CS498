@@ -15,6 +15,7 @@ import numpy as np
 
 from ..scorers.acpds_yolo import CAR_CLASSES, Detection
 from .frame import Frame
+from .ground import GroundFrame
 
 DEDUPE_IOU = 0.6
 """Boxes overlapping more than this are one object reported under two classes."""
@@ -83,12 +84,14 @@ def car_boxes(detections: Sequence[Detection], width: int, height: int) -> np.nd
     return boxes[keep]
 
 
-def to_frame(boxes: np.ndarray, frame: Frame) -> list[Car]:
+def to_frame(boxes: np.ndarray, frame: Frame | GroundFrame) -> list[Car]:
     """Cars in the frame. An axis-aligned photo box of a car turned by the frame's rotation is
     larger than the car, so the car's own sides are solved from the box (near 45 degrees, where
     that is ill-conditioned, a box side is used)."""
     if len(boxes) == 0:
         return []
+    if isinstance(frame, GroundFrame):
+        return _to_ground(boxes, frame)
     rad = np.radians(frame.rotation_deg)
     c, s = abs(float(np.cos(rad))), abs(float(np.sin(rad)))
     det = c * c - s * s
@@ -103,4 +106,17 @@ def to_frame(boxes: np.ndarray, frame: Frame) -> list[Car]:
         else:
             a = b = 0.6 * min(bw, bh)
         cars.append(Car(float(cx), float(cy), float(a), float(b)))
+    return cars
+
+
+def _to_ground(boxes: np.ndarray, frame: GroundFrame) -> list[Car]:
+    """Cars in a ground frame: the box's corners mapped there, the car taken as most of the
+    box they span (a box round a car seen at an angle is larger than the car)."""
+    cars = []
+    for box in boxes:
+        x0, y0, x1, y1 = box
+        pts = frame.to_frame(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
+        cx, cy = frame.to_frame(np.array([[(x0 + x1) / 2, (y0 + y1) / 2]]))[0]
+        span = pts.max(axis=0) - pts.min(axis=0)
+        cars.append(Car(float(cx), float(cy), float(0.7 * span[0]), float(0.7 * span[1])))
     return cars
