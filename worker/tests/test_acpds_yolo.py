@@ -381,6 +381,56 @@ def test_oversized_photo_is_refused_after_decoding(monkeypatch):
     assert decode_photo(png(blank(9, 11))).shape == (9, 11, 3)
 
 
+def gradient(h: int, w: int) -> np.ndarray:
+    """A smooth photo with a different colour in each corner, so a wrong turn or scale shows."""
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    b, g = 255 * x / w, 255 * y / h
+    return np.dstack([b, g, 255 - (b + g) / 2]).astype(np.uint8)
+
+
+def jpeg(bgr: np.ndarray) -> bytes:
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    assert ok
+    return buf.tobytes()
+
+
+def test_decode_photo_max_side_decodes_a_large_jpeg_reduced(monkeypatch):
+    import parking_worker.scorers.acpds_yolo as mod
+
+    flags = []
+    real = mod.cv2.imdecode
+    monkeypatch.setattr(mod.cv2, "imdecode", lambda buf, f: flags.append(f) or real(buf, f))
+    photo = gradient(2100, 4200)
+    small = decode_photo(jpeg(photo), max_side=1000)
+    assert small.shape == (500, 1000, 3)
+    assert flags == [cv2.IMREAD_REDUCED_COLOR_4]  # 4200 / 4 = 1050 >= 1000; / 8 would be 525
+    expected = cv2.resize(photo, (1000, 500), interpolation=cv2.INTER_AREA)
+    assert np.abs(small.astype(int) - expected).mean() < 3
+
+
+def test_decode_photo_max_side_leaves_small_photos_alone():
+    photo = gradient(300, 400)
+    assert decode_photo(jpeg(photo), max_side=1000).shape == (300, 400, 3)
+    assert decode_photo(png(photo), max_side=200).shape == (150, 200, 3)  # PNG: decode, resize
+
+
+def test_decode_photo_max_side_keeps_the_exif_orientation():
+    from io import BytesIO
+
+    from PIL import Image
+
+    photo = gradient(1000, 2000)  # stored landscape, shown portrait (EXIF orientation 6)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = BytesIO()
+    Image.fromarray(photo[:, :, ::-1]).save(buf, "JPEG", quality=95, exif=exif.tobytes())
+    full = decode_photo(buf.getvalue())
+    small = decode_photo(buf.getvalue(), max_side=500)
+    assert full.shape == (2000, 1000, 3) and small.shape == (500, 250, 3)
+    expected = cv2.resize(full, (250, 500), interpolation=cv2.INTER_AREA)
+    assert np.abs(small.astype(int) - expected).mean() < 3
+
+
 def test_worker_caps_opencv_decode_size():
     import parking_worker  # noqa: F401  (sets the variable before cv2 is imported)
 

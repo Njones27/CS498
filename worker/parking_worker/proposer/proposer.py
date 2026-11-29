@@ -37,7 +37,10 @@ COORD_DIGITS = 4
 which keeps a run of many hundreds of stalls well inside a DynamoDB item."""
 WORK_SIDE = 2000
 """Photos with a longer side are downscaled to it first: a drone frame is 4000-8000 px wide,
-and stall lines stay several pixels wide at 2000 px."""
+and stall lines stay several pixels wide at 2000 px. `LayoutProposerImpl` decodes the photo at
+this size, so the car detector (which sees at most `yolo_imgsz`, 1280 px) and the paint pass for
+a photo taken at an angle never touch the full-size pixels; outlines are photo fractions, so the
+result does not depend on the size worked at."""
 MIN_PARTIAL = 0.3
 """A stall the photo cuts off is proposed as partial if at least this share of it is in view:
 its outline is the part in view (up to the photo's border, `touches_photo_edge`) and its
@@ -63,7 +66,7 @@ class LayoutProposerImpl:
         self.model_version = f"{ALGO_VERSION}|lines" + ("+cars" if car_detector else "")
 
     def propose(self, image: bytes) -> list[ProposedStall]:
-        bgr = decode_photo(image)
+        bgr = decode_photo(image, max_side=WORK_SIDE)
         detections = self.car_detector(bgr) if self.car_detector is not None else []
         return propose_stalls(bgr, detections)
 
