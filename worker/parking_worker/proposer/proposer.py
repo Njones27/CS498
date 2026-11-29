@@ -38,8 +38,14 @@ COORD_DIGITS = 4
 """Outline corners are stored to 4 decimals (0.2 px on a 2000 px photo), like drawn outlines,
 which keeps a run of many hundreds of stalls well inside a DynamoDB item."""
 WORK_SIDE = 2000
-"""Photos with a longer side are downscaled to it first: a drone frame is 4000-8000 px wide,
-and stall lines stay several pixels wide at 2000 px."""
+"""The paint pass downscales a photo (or crop) with a longer side to it first: a drone frame is
+4000-8000 px wide, and stall lines stay several pixels wide at 2000 px. Outlines are photo
+fractions, so the result does not depend on the size worked at."""
+DETECT_SIDE = 4000
+"""`LayoutProposerImpl` decodes the photo with its long side at most this (a 48 MP drone frame
+decodes at half size, several times faster than in full). It is twice `WORK_SIDE` so that a crop
+still has the pixels for the paint pass, and so that the car detector, which looks in tiles
+(`tiles.detect_tiled`), still sees the small cars of a far-away drone shot."""
 MIN_PARTIAL = 0.3
 """A stall the photo cuts off is proposed as partial if at least this share of it is in view:
 its outline is the part in view (up to the photo's border, `touches_photo_edge`) and its
@@ -65,7 +71,7 @@ class LayoutProposerImpl:
         self.model_version = f"{ALGO_VERSION}|lines" + ("+cars" if car_detector else "")
 
     def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
-        photo = decode_photo(image)
+        photo = decode_photo(image, max_side=DETECT_SIDE)
         height, width = photo.shape[:2]
         box = crop_box(crop, width, height)
         bgr = photo[box[1] : box[3], box[0] : box[2]]
@@ -267,7 +273,7 @@ def propose_stalls(
     height, width = bgr.shape[:2]
     cars = parked_cars(detections)
     if paint_misses_cars(found, cars, width, height):
-        return car_stalls(cars, width, height, bgr)
+        return car_stalls(cars, width, height, bgr, WORK_SIDE)
     return found
 
 

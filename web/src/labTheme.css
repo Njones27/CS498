@@ -151,6 +151,7 @@ a:hover { text-decoration-color: var(--text); }
   background: var(--card); color: var(--text); font-weight: 500;
   transition: background-color 0.15s ease, transform 0.08s ease, box-shadow 0.15s ease;
 }
+a.button { text-decoration: none; }
 .button:hover:not(:disabled) { background: var(--g2); }
 .button:active:not(:disabled) { transform: translateY(1px); }
 .button--ghost { background: transparent; border-color: transparent; color: var(--muted); }
@@ -171,7 +172,16 @@ a:hover { text-decoration-color: var(--text); }
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 #000, 0 1px 2px -1px rgba(0, 0, 0, 0.12);
 }
 .button--primary:disabled { box-shadow: none; }
-.schematic-tools .button[aria-pressed='true'] { background: var(--g3); border-bottom-width: 1px; }
+.schematic-tools .button[aria-pressed='true'] { background: var(--g3); border-color: var(--g6); border-bottom-width: 1px; color: var(--text); }
+.schematic-tools { gap: 0.5rem; }
+
+/* Mapping action bar. Every control is the same height chip, so the row reads as evenly spaced. */
+.mapping-head__actions .button { display: inline-flex; align-items: center; justify-content: center; }
+.mapping-autosave {
+  min-height: 44px; padding: 0 0.9rem; border: 1px solid var(--g4); border-bottom-width: 2px;
+  border-radius: var(--lab-radius-sm); background: var(--card); font-weight: 500;
+}
+.mapping-autosave:hover { background: var(--g2); }
 
 /* Fields */
 .form input, .form select, .ref-select, .lot-picker select, .theme-toggle select, .schematic-size input,
@@ -292,7 +302,7 @@ button.validation-issue__button:hover, button.validation-issue__button:focus-vis
 #main-content { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
 
 /* Dynamic button: the width follows the label, which crossfades. */
-.dyn-button { overflow: hidden; white-space: nowrap; transition: width 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), background-color 0.15s ease, transform 0.08s ease; }
+.dyn-button { flex-shrink: 0; overflow: hidden; white-space: nowrap; transition: width 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), background-color 0.15s ease, transform 0.08s ease; }
 .dyn-button__label { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; width: max-content; animation: dyn-in 0.2s ease; }
 @keyframes dyn-in { from { opacity: 0; filter: blur(3px); transform: translateY(3px); } }
 

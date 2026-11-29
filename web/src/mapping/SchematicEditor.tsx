@@ -620,10 +620,10 @@ export function SchematicEditor({
     <section className="mapping-panel schematic-editor" aria-label="Schematic" onKeyDown={onEditorKeyDown}>
       <h2>Schematic</h2>
       <div className="schematic-toolbar">
-        <button type="button" className="button" onClick={onAddSpace}>
+        <button type="button" className="button button--sm" onClick={onAddSpace}>
           + Space
         </button>
-        <button type="button" className="button" onClick={() => setRowOpen(true)} aria-expanded={rowOpen}>
+        <button type="button" className="button button--sm" onClick={() => setRowOpen(true)} aria-expanded={rowOpen}>
           + Row
         </button>
         <span className="schematic-tools" role="group" aria-label="Drag on empty map to">

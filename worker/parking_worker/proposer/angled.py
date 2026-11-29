@@ -111,12 +111,26 @@ def paint_near(
 
 
 def car_stalls(
-    cars: Sequence[Detection], width: int, height: int, bgr: np.ndarray | None = None
+    cars: Sequence[Detection],
+    width: int,
+    height: int,
+    bgr: np.ndarray | None = None,
+    work_side: int | None = None,
 ) -> list[ProposedStall]:
     """A stall per parked car, in rows by where the car stands on the photo (top to bottom, then
     left to right); `map_rect` is its box on the photo, for the web to straighten. With the photo,
-    each also carries the paint next to it."""
-    segs = segments(paint_mask(bgr)) if bgr is not None else np.zeros((0, 4), np.float32)
+    each also carries the paint next to it, looked for with the photo's long side at most
+    ``work_side``."""
+    segs = np.zeros((0, 4), np.float32)
+    if bgr is not None:
+        h, w = bgr.shape[:2]
+        scale = min(1.0, work_side / max(h, w)) if work_side else 1.0
+        work = bgr
+        if scale < 1.0:
+            size = (max(2, round(w * scale)), max(2, round(h * scale)))
+            work = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
+        segs = segments(paint_mask(work))
+        segs[:, :4] /= scale
     found = [(c, q) for c in cars if (q := footprint(c, width, height)) is not None]
     if not found:
         return []

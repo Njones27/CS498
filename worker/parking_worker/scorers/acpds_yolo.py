@@ -109,25 +109,48 @@ def header_size(image: bytes) -> tuple[int, int] | None:
     return None
 
 
-def decode_photo(image: bytes) -> np.ndarray:
+_REDUCED = (
+    (8, cv2.IMREAD_REDUCED_COLOR_8),
+    (4, cv2.IMREAD_REDUCED_COLOR_4),
+    (2, cv2.IMREAD_REDUCED_COLOR_2),
+)
+"""JPEG decodes at 1/8, 1/4 or 1/2 size in the DCT, much faster than a full decode."""
+
+
+def decode_photo(image: bytes, max_side: int | None = None) -> np.ndarray:
     """JPEG/PNG bytes -> BGR uint8 ``H x W x 3``. Undecodable bytes are a permanent failure.
 
     The pixel count is checked from the header before decoding and again after, so an
     oversized photo (or a decompression bomb) fails with "Photo is too large".
+
+    With ``max_side``, a photo whose long side is larger comes back downscaled so its long side
+    is ``max_side``: a JPEG is decoded straight at the largest 1/2, 1/4 or 1/8 size that is still
+    at least ``max_side`` (a 48 MP drone frame decodes several times faster), then resized.
     """
     size = header_size(image) if image else None
     if size is not None and size[0] * size[1] > MAX_PIXELS:
         raise PermanentJobError("Photo is too large")
+    flags, factor = cv2.IMREAD_COLOR, 1
+    if max_side is not None and size is not None:
+        for f, reduced in _REDUCED:
+            if max(size) >= f * max_side:
+                flags, factor = reduced, f
+                break
     bgr = None
     if image:
         try:
-            bgr = cv2.imdecode(np.frombuffer(image, dtype=np.uint8), cv2.IMREAD_COLOR)
+            bgr = cv2.imdecode(np.frombuffer(image, dtype=np.uint8), flags)
         except cv2.error:
             bgr = None
     if bgr is None or bgr.ndim != 3 or bgr.shape[0] < 2 or bgr.shape[1] < 2:
         raise PermanentJobError("Photo could not be decoded")
-    if bgr.shape[0] * bgr.shape[1] > MAX_PIXELS:
+    if bgr.shape[0] * bgr.shape[1] * factor * factor > MAX_PIXELS:
         raise PermanentJobError("Photo is too large")
+    if max_side is not None and max(bgr.shape[:2]) > max_side:
+        height, width = bgr.shape[:2]
+        scale = max_side / max(height, width)
+        out = (max(2, round(width * scale)), max(2, round(height * scale)))
+        bgr = cv2.resize(bgr, out, interpolation=cv2.INTER_AREA)
     return bgr
 
 

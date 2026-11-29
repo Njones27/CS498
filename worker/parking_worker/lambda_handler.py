@@ -53,15 +53,22 @@ def _runtime() -> Runtime:
     """Loaded on the first invocation and kept for the life of the execution environment.
     Not at import, and neither is `.poller` (OpenCV, then torch): Lambda allows its init phase
     10 s and starts over when that runs out. On a new image the first read of those libraries
-    alone takes longer, and the models come after."""
-    from .poller import build_layout_proposer, build_worker
+    alone takes longer, and the models come after.
+
+    Each model is loaded by the first job that needs it (`LazyScorer`, `SegCars`), so a cold
+    Find stalls loads only the proposer's model and a cold photo job only the scorer's."""
+    from .aligners import build_aligner
+    from .cpu_quota import limit_threads_to_quota
+    from .poller import LazyScorer, build_layout_proposer
 
     logging.getLogger().setLevel(logging.INFO)  # the Lambda runtime installs the handler
     settings = get_settings()
     adapters = build_adapters(settings)
-    aligner, scorer = build_worker(settings, adapters)
+    aligner = build_aligner(settings, adapters)
+    scorer = LazyScorer(settings)
     proposer = build_layout_proposer(settings, scorer)
-    log.info("Worker ready (model %s)", scorer.model_version)
+    limit_threads_to_quota()  # OpenCV now; each model applies it again after its warm-up
+    log.info("Worker ready (detector %s, models load on first use)", settings.detector)
     return Runtime(adapters, aligner, scorer, proposer, settings.cutoffs)
 
 

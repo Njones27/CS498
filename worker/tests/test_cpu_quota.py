@@ -88,3 +88,26 @@ def test_build_worker_limits_threads_after_building(monkeypatch):
     aligner, scorer = poller.build_worker(settings, build_adapters(settings))
     assert calls == ["scorer", "limit"]
     assert isinstance(scorer, StubScorer) and hasattr(aligner, "align")
+
+
+def test_lazy_scorer_loads_on_first_use_and_limits_threads(monkeypatch):
+    calls = []
+    monkeypatch.setattr(poller, "limit_threads_to_quota", lambda: calls.append("limit"))
+    monkeypatch.setattr(poller, "build_scorer", lambda s: calls.append("scorer") or StubScorer())
+    lazy = poller.LazyScorer(Settings(app_env="test", _env_file=None))
+    assert not lazy.loaded and calls == []
+    assert lazy.model_version == "stub-0"
+    assert lazy.score(b"", []) == [] and lazy.last_detections == []
+    assert calls == ["scorer", "limit"]  # once
+
+
+def test_proposer_with_mask_weights_does_not_load_the_scorer(monkeypatch, tmp_path):
+    monkeypatch.setattr(poller, "build_scorer", lambda s: pytest.fail("scorer loaded"))
+    (tmp_path / "yolo").mkdir()
+    (tmp_path / "yolo" / "yolo26m-seg.pt").write_bytes(b"")
+    settings = Settings(
+        app_env="test", detector="acpds_yolo", models_dir=str(tmp_path), _env_file=None
+    )
+    lazy = poller.LazyScorer(settings)
+    proposer = poller.build_layout_proposer(settings, lazy)
+    assert proposer.model_version.endswith("+cars") and not lazy.loaded

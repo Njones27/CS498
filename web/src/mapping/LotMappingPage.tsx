@@ -239,7 +239,7 @@ export function LotMappingPage() {
           {draft && <span className="mapping-head__part"> · {draftBasis(draft)}</span>}
         </h1>
         <div className="mapping-head__actions">
-          <Link to={`/admin/lots/${encodeURIComponent(lotId)}/versions`} className="button button--ghost">
+          <Link to={`/admin/lots/${encodeURIComponent(lotId)}/versions`} className="button">
             Versions
           </Link>
           <button
