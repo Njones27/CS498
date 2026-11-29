@@ -45,6 +45,10 @@ The same code runs on AWS, picked by `APP_ENV=aws`: CloudFront and S3 for the we
 for the API, an SQS-fed Lambda container image with the real detector for the worker, DynamoDB, and Cognito for
 sign-in. It is defined with AWS CDK in [`infra/`](infra/README.md), which also covers setup, cost and teardown.
 
+The deployed app is live at **https://d31w1oaukjrnn.cloudfront.net**. Drivers can browse lots there without
+signing in, and the admin console at [`/admin`](https://d31w1oaukjrnn.cloudfront.net/admin) needs a Cognito account
+created with `create_user.sh` below (there is no self sign-up).
+
 Every push to `main` deploys once CI passes, through `.github/workflows/deploy.yml` (GitHub OIDC, no stored
 keys); pull requests are only checked. From a laptop with the account's credentials:
 
