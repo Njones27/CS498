@@ -68,7 +68,7 @@ describe('lot picker', () => {
     mockFetch({ 'GET /admin/lots': { body: [] } })
     renderApp('/admin', ADMIN)
     expect(await screen.findByText('No lots yet')).toBeInTheDocument()
-    expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'New lot' })).toHaveAttribute(
+    expect(within(screen.getByRole('navigation', { name: 'Account' })).getByRole('link', { name: 'New lot' })).toHaveAttribute(
       'href',
       '/admin/lots/new',
     )

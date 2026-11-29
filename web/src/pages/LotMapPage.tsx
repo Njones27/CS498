@@ -3,6 +3,9 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../api/client'
 import type { LotDetail, LotStatusOut, SpaceStatusOut } from '../api/schemas'
 import { AdminBadgeIcon, LotMapSvg } from '../components/LotMapSvg'
+import { DynamicButton } from '../components/lab/DynamicButton'
+import { ScrambleText } from '../components/lab/ScrambleText'
+import { SpaceTicket } from '../components/lab/SpaceTicket'
 import { Main } from '../components/Main'
 import { StateIconSvg } from '../components/StateIcon'
 import { setByAdminText } from '../lib/overrides'
@@ -72,9 +75,9 @@ export function LotMapPage() {
       </Link>
       <div className="page__head">
         <h1>{detail.data?.lot.name ?? 'Lot'}</h1>
-        <button type="button" className="button" onClick={refresh} disabled={status.loading}>
-          Refresh
-        </button>
+        <DynamicButton type="button" className="button" onClick={refresh} disabled={status.loading}>
+          {status.loading && st ? 'Refreshing…' : 'Refresh'}
+        </DynamicButton>
       </div>
       {error && (
         <p className="notice notice--error" role="alert">
@@ -102,12 +105,15 @@ export function LotMapPage() {
             describe={describe}
           />
           {selectedId && (
-            <div className="popover" role="status" aria-live="polite" data-testid="space-popover">
-              {describe(selectedId)}
-              <button type="button" className="popover__close" aria-label="Close details" onClick={() => setSelectedId(null)}>
-                ×
-              </button>
-            </div>
+            <SpaceTicket
+              lotName={detail.data.lot.name}
+              label={labelById.get(selectedId) ?? selectedId}
+              state={statusById.get(selectedId)?.state ?? 'UNKNOWN'}
+              stateLabel={visualFor(statusById.get(selectedId)?.state ?? 'UNKNOWN').label}
+              details={describe(selectedId)}
+              layoutVersion={detail.data.layout.version}
+              onClose={() => setSelectedId(null)}
+            />
           )}
         </div>
       )}
@@ -132,17 +138,19 @@ function SummaryBar({ status }: { status: LotStatusOut }) {
           return (
             <li key={s}>
               <StateIconSvg icon={v.icon} className={v.className} />
-              <span>
-                {counts[s]} {v.label}
-              </span>
+              <ScrambleText text={`${counts[s]} ${v.label}`} />
             </li>
           )
         })}
       </ul>
       <p className="summary__age">
-        {status.noObservations || !status.lastObservedAt
-          ? 'No observations yet'
-          : `Last observed ${formatMinutes(minutesAgo(status.lastObservedAt))} ago`}
+        <ScrambleText
+          text={
+            status.noObservations || !status.lastObservedAt
+              ? 'No observations yet'
+              : `Last observed ${formatMinutes(minutesAgo(status.lastObservedAt))} ago`
+          }
+        />
       </p>
     </section>
   )

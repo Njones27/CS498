@@ -5,6 +5,8 @@ import { LotPicker } from '../admin/LotPicker'
 import { useAuth } from '../auth/AuthContext'
 import { Main } from './Main'
 import { ThemeToggle } from './ThemeToggle'
+import { Dock } from './lab/Dock'
+import { TraceLoader } from './lab/TraceLoader'
 
 interface ChunkErrorBoundaryProps {
   children: ReactNode
@@ -61,15 +63,13 @@ function Shell() {
       </a>
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Campus Parking Availability - Home">
-          Parking Availability
+          <span className="brand__mark">Parking</span>
+          <span className="lab-pill">{isAdmin && location.pathname.startsWith('/admin') ? 'Admin' : 'Availability'}</span>
         </Link>
         <div className="topbar__end">
           {session && (
             <nav className="topbar__nav" aria-label="Account">
               {isAdmin && <LotPicker />}
-              <Link to="/admin" aria-current={location.pathname === '/admin' ? 'page' : undefined}>
-                Admin
-              </Link>
               <span className="topbar__email">{session.email}</span>
               <button type="button" className="button button--ghost" onClick={signOut}>
                 Sign out
@@ -81,10 +81,20 @@ function Shell() {
       </header>
       {/* Switching lots in the picker remounts the page, so pages that read the lot once reload. */}
       <ChunkErrorBoundary key={`${location.pathname}:${generation}`}>
-        <Suspense fallback={<Main><p className="muted">Loading…</p></Main>}>
+        <Suspense
+          fallback={
+            <Main>
+              <p className="muted">
+                <TraceLoader />
+                Loading…
+              </p>
+            </Main>
+          }
+        >
           <Outlet key={generation} />
         </Suspense>
       </ChunkErrorBoundary>
+      <Dock />
     </>
   )
 }

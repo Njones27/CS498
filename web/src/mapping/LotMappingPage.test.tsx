@@ -7,10 +7,18 @@ import { ADMIN, mockFetch, renderApp } from '../test/helpers'
 import { draftFixture } from './fixtures/kevin'
 import type { DraftLayout, DraftLayoutUpdate, ValidationReport } from './types'
 import { toDraftUpdate } from './useDraftLayout'
+import { HOLD_MS } from '../components/lab/motion'
 
 vi.mock('../lib/putFile', () => ({ putFile: vi.fn() }))
 
 const URL = '/admin/lots/test-lot/layout/draft'
+
+/** Publish asks for a held press first: click Publish, then hold the dialog's button until it confirms. */
+async function publish(user: { click: (el: Element) => Promise<void> } = userEvent) {
+  await user.click(screen.getByRole('button', { name: 'Publish' }))
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Hold to publish' }))
+  await act(() => new Promise((resolve) => setTimeout(resolve, HOLD_MS + 30)))
+}
 const STALE = 'This draft changed in another window. Reload to see the latest.'
 
 const detail: LotDetail = {
@@ -408,14 +416,14 @@ describe('Publish (US-09 #2, #4)', () => {
     })
     renderApp('/admin/lots/test-lot/map', ADMIN)
     await waitFor(() => expect(heading()).toHaveTextContent('Draft based on v3'))
-    await userEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await publish()
 
     expect(await screen.findByText('Published v4')).toBeInTheDocument()
     await waitFor(() => expect(heading()).toHaveTextContent('Draft based on v4'))
     const writes = calls(fetchMock).filter((c) => !c.startsWith('GET'))
     expect(writes).toEqual([`PUT ${URL}`, PUBLISH])
-    const publish = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/layout/publish'))
-    expect(JSON.parse(String(publish?.[1]?.body))).toEqual({ revision: 5 })
+    const publishCall = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/layout/publish'))
+    expect(JSON.parse(String(publishCall?.[1]?.body))).toEqual({ revision: 5 })
   })
 
   it('after publishing, says it is re-checking the latest photo, then what it found', async () => {
@@ -443,7 +451,7 @@ describe('Publish (US-09 #2, #4)', () => {
       })
       renderApp('/admin/lots/test-lot/map', ADMIN)
       await waitFor(() => expect(heading()).toHaveTextContent('Draft based on v3'))
-      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Publish' }))
+      await publish(userEvent.setup({ advanceTimers: vi.advanceTimersByTime }))
       expect(await screen.findByText(/Re-checking the latest photo against v4/)).toBeInTheDocument()
       await vi.waitFor(async () => {
         await act(() => vi.advanceTimersByTimeAsync(3000))
@@ -467,7 +475,7 @@ describe('Publish (US-09 #2, #4)', () => {
     })
     renderApp('/admin/lots/test-lot/map', ADMIN)
     await screen.findByText('Revision 0')
-    await userEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await publish()
     expect(await screen.findByRole('alert')).toHaveTextContent('Fix the errors in the validation report before publishing.')
     expect(within(validationPanel()).getByText(/Two spaces share the label B-04/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
@@ -483,7 +491,7 @@ describe('Publish (US-09 #2, #4)', () => {
     })
     renderApp('/admin/lots/test-lot/map', ADMIN)
     await screen.findByText('Revision 0')
-    await userEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await publish()
     expect(await screen.findByRole('alert')).toHaveTextContent(STALE)
     expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -502,8 +510,27 @@ describe('Publish (US-09 #2, #4)', () => {
     })
     renderApp('/admin/lots/test-lot/map', ADMIN)
     await screen.findByText('Revision 0')
-    await userEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await publish()
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid request')
+    expect(calls(fetchMock)).not.toContain(PUBLISH)
+  })
+
+  it('publishes only after a full hold: letting go early or cancelling sends nothing', async () => {
+    const fetchMock = mockFetch({
+      'GET /lots/test-lot': { body: detail },
+      [`GET ${URL}`]: { body: draftFixture() },
+    })
+    renderApp('/admin/lots/test-lot/map', ADMIN)
+    await screen.findByText('Revision 0')
+    await userEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    expect(screen.getByRole('alertdialog', { name: 'Publish Test Lot?' })).toBeInTheDocument()
+    const hold = screen.getByRole('button', { name: 'Hold to publish' })
+    fireEvent.pointerDown(hold)
+    fireEvent.pointerUp(hold)
+    await act(() => new Promise((resolve) => setTimeout(resolve, HOLD_MS + 30)))
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(calls(fetchMock)).not.toContain(PUBLISH)
   })
 })

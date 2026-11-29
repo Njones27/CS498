@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import type { LotListItem } from '../api/schemas'
+import { DynamicButton } from '../components/lab/DynamicButton'
+import { ScrambleText } from '../components/lab/ScrambleText'
 import { Main } from '../components/Main'
 import { displayOpenPercent, fullnessFor } from '../lib/fullness'
 import { useFetch } from '../lib/useFetch'
@@ -13,9 +15,9 @@ export function LotListPage() {
     <Main>
       <div className="page__head">
         <h1>Parking lots</h1>
-        <button type="button" className="button" onClick={reload} disabled={loading}>
-          Refresh
-        </button>
+        <DynamicButton type="button" className="button" onClick={reload} disabled={loading}>
+          {loading && data ? 'Refreshing…' : 'Refresh'}
+        </DynamicButton>
       </div>
       {error && (
         <p className="notice notice--error" role="alert">
@@ -43,9 +45,7 @@ function LotRow({ lot }: { lot: LotListItem }) {
       <Link to={`/lots/${encodeURIComponent(lot.lotId)}`} className="lot-row" data-testid="lot-row">
         <div className="lot-row__top">
           <span className="lot-row__name">{lot.name}</span>
-          <span className="lot-row__count">
-            {summary.free}/{summary.total} open
-          </span>
+          <ScrambleText className="lot-row__count" text={`${summary.free}/${summary.total} open`} />
         </div>
         <div
           className={`bar bar--${fullness.level}`}
@@ -61,7 +61,9 @@ function LotRow({ lot }: { lot: LotListItem }) {
         <div className="lot-row__bottom">
           {hasData ? (
             <span>
-              <strong>{pct}% open</strong> · <span className={`level level--${fullness.level}`}>{fullness.label}</span>
+              <strong>
+                <ScrambleText text={`${pct}% open`} />
+              </strong> · <span className={`level level--${fullness.level}`}>{fullness.label}</span>
             </span>
           ) : (
             <span className="muted">no recent data</span>
