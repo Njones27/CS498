@@ -44,17 +44,13 @@ def _poly(
     ]
 
 
-def _inside(poly: Polygon) -> bool:
-    return all(0.0 <= x <= 1.0 and 0.0 <= y <= 1.0 for x, y in poly)
-
-
 def uncrop(
     stalls: Sequence[ProposedStall], box: tuple[int, int, int, int], width: int, height: int
 ) -> list[ProposedStall]:
     """Stalls found in the crop ``box`` (fractions of the crop) as fractions of the photo.
 
-    A stall cut off by the crop's border, not the photo's, is shown whole when the photo has
-    all of it: the crop was only drawn tight. `map_rect` stays in photo-width units."""
+    A stall cut off by the crop's border, not the photo's, is left out: the crop is drawn
+    round the lot. `map_rect` stays in photo-width units."""
     x0, y0, x1, y1 = box
     if (x0, y0, x1, y1) == (0, 0, width, height):
         return list(stalls)
@@ -65,8 +61,10 @@ def uncrop(
         polygon = _poly(s.polygon, box, size)
         whole = _poly(s.whole_polygon, box, size) if s.whole_polygon else None
         partial = s.partial
-        if partial and whole is not None and _inside(whole) and not touches_photo_edge(whole):
-            polygon, whole, partial = whole, None, False
+        if partial and not touches_photo_edge(polygon):
+            # Cut off by the crop's border, not the photo's: the admin drew the crop round the
+            # lot, so this is no stall of it.
+            continue
         paint = (
             [
                 tuple(v for pt in _poly([(a, b), (c, d)], box, size) for v in pt)

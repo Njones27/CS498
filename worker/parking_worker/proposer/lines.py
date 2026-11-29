@@ -28,8 +28,9 @@ def _odd(n: float) -> int:
     return k if k % 2 else k + 1
 
 
-def paint_mask(bgr: np.ndarray) -> np.ndarray:
-    """uint8 0/1 mask of painted lines: bright against the local asphalt, and white or yellow.
+def paint_colors(bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """uint8 0/1 masks of (white, yellow) painted lines: bright against the local asphalt.
+    Blue paint (accessible stalls) is in both.
 
     The brightness threshold is relative (top-hat against a local opening, cut at a share of
     the brightest paint), so a dull overcast photo and a sunny one both work.
@@ -43,11 +44,23 @@ def paint_mask(bgr: np.ndarray) -> np.ndarray:
     )
     level = float(np.percentile(tophat[::3, ::3], 99.5))
     if level < MIN_CONTRAST:
-        return np.zeros(bgr.shape[:2], dtype=np.uint8)
+        empty = np.zeros(bgr.shape[:2], dtype=np.uint8)
+        return empty, empty.copy()
     bright = tophat > max(MIN_CONTRAST, CONTRAST_SHARE * level)
     white = sat < max(50.0, float(np.median(sat[::3, ::3])) + 30.0)
     yellow = (hue >= 15) & (hue <= 40) & (sat >= 60)
-    return (bright & (white | yellow)).astype(np.uint8)
+    # Blue outlines accessible stalls in a lot painted in either colour: it counts as both.
+    blue = (hue >= 95) & (hue <= 130) & (sat >= 80)
+    return (
+        (bright & ((white & ~yellow) | blue)).astype(np.uint8),
+        (bright & (yellow | blue)).astype(np.uint8),
+    )
+
+
+def paint_mask(bgr: np.ndarray) -> np.ndarray:
+    """uint8 0/1 mask of painted lines, white or yellow (see `paint_colors`)."""
+    white, yellow = paint_colors(bgr)
+    return white | yellow
 
 
 def stroke_width(mask: np.ndarray) -> float:

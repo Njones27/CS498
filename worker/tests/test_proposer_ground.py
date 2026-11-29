@@ -31,9 +31,11 @@ def jpeg(bgr: np.ndarray) -> bytes:
     return buf.tobytes()
 
 
-def double_row(img: np.ndarray, top: int) -> list[tuple[int, int, int, int]]:
+def double_row(
+    img: np.ndarray, top: int, color: tuple[int, int, int] = (235, 235, 235)
+) -> list[tuple[int, int, int, int]]:
     """Two back-to-back rows of painted stalls sharing a row line (as in test_proposer)."""
-    white = (235, 235, 235)
+    white = color
     mid = top + DEPTH
     cv2.line(img, (X0, mid), (X0 + N_STALLS * PITCH, mid), white, LINE)
     stalls = []
@@ -137,19 +139,31 @@ def test_crop_box_ignores_a_tiny_crop():
 
 
 def test_uncrop_maps_outlines_back_to_the_whole_photo():
-    stall = ProposedStall(
-        polygon=[(0.0, 0.1), (0.5, 0.1), (0.5, 0.5), (0.0, 0.5)],
-        whole_polygon=[(-0.2, 0.1), (0.5, 0.1), (0.5, 0.5), (-0.2, 0.5)],
-        partial=True,
-        evidence=0.5,
-        row=0,
-        col=0,
-        map_rect=Rect(x=0.1, y=0.0, w=0.2, h=0.4),
+    def stall(polygon, whole):
+        return ProposedStall(
+            polygon=polygon,
+            whole_polygon=whole,
+            partial=True,
+            evidence=0.5,
+            row=0,
+            col=0,
+            map_rect=Rect(x=0.1, y=0.0, w=0.2, h=0.4),
+        )
+
+    # Cut off by the crop's left border, inside the photo: the crop was drawn round the lot.
+    cut = stall(
+        [(0.0, 0.1), (0.5, 0.1), (0.5, 0.5), (0.0, 0.5)],
+        [(-0.2, 0.1), (0.5, 0.1), (0.5, 0.5), (-0.2, 0.5)],
     )
-    (out,) = uncrop([stall], (200, 300, 600, 600), 800, 600)
-    # Cut off by the crop, not the photo: the photo has all of it, so it is whole.
-    assert out.partial is False and out.whole_polygon is None
-    assert out.polygon == [(0.15, 0.55), (0.5, 0.55), (0.5, 0.75), (0.15, 0.75)]
+    # Cut off by the crop's bottom border, which is the photo's bottom edge too.
+    edge = stall(
+        [(0.5, 0.6), (0.9, 0.6), (0.9, 1.0), (0.5, 1.0)],
+        [(0.5, 0.6), (0.9, 0.6), (0.9, 1.2), (0.5, 1.2)],
+    )
+    (out,) = uncrop([cut, edge], (200, 300, 600, 600), 800, 600)
+    assert out.partial is True
+    assert out.polygon == [(0.5, 0.8), (0.7, 0.8), (0.7, 1.0), (0.5, 1.0)]
+    assert out.whole_polygon == [(0.5, 0.8), (0.7, 0.8), (0.7, 1.1), (0.5, 1.1)]
     assert out.map_rect == Rect(x=0.05, y=0.0, w=0.1, h=0.2)
 
 
@@ -177,3 +191,33 @@ def test_tiles_cover_a_large_photo_and_merge_cars_seen_twice():
 
     found = detect_tiled(detect, np.zeros((3000, 4000, 3), np.uint8), 1280)
     assert sorted(d.box_xyxy for d in found) == sorted(cars)
+
+
+YELLOW = (40, 215, 235)  # BGR
+
+
+def test_yellow_stalls_under_a_white_grid_are_found_from_the_yellow():
+    # A school lot: yellow stalls, with a white grid (a court, an old layout) painted across.
+    img = asphalt()
+    truth = double_row(img, 250, YELLOW)
+    for y in range(90, SIZE, 70):
+        cv2.line(img, (40, y), (SIZE - 40, y), (240, 240, 240), LINE)
+    stalls = build_proposer(Settings(_env_file=None)).propose(jpeg(img))
+    props = to_px(stalls)
+    assert len(stalls) == 2 * N_STALLS
+    assert all(max(iou(rect_poly(r), p) for p in props) > 0.7 for r in truth)
+
+
+def test_a_hatched_aisle_is_not_a_stall():
+    img = asphalt()
+    truth = double_row(img, 250)
+    x0, y0, x1, y1 = truth[5]
+    for k in range(-DEPTH, PITCH, 14):  # hatching across the sixth stall of the upper row
+        a, b = (x0 + k, y1), (x0 + k + DEPTH, y0)
+        ok, a, b = cv2.clipLine((x0 + 3, y0 + 3, PITCH - 6, DEPTH - 6), a, b)
+        if ok:
+            cv2.line(img, a, b, (235, 235, 235), 3)
+    stalls = build_proposer(Settings(_env_file=None)).propose(jpeg(img))
+    props = to_px(stalls)
+    assert len(stalls) == 2 * N_STALLS - 1
+    assert max(iou(rect_poly(truth[5]), p) for p in props) < 0.3
