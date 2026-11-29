@@ -4,7 +4,8 @@ import type { LotListItem } from '../api/schemas'
 import { DynamicButton } from '../components/lab/DynamicButton'
 import { ScrambleText } from '../components/lab/ScrambleText'
 import { Main } from '../components/Main'
-import { displayOpenPercent, fullnessFor } from '../lib/fullness'
+import { displayOpenPercent, fullnessFor, lastReadingPercent } from '../lib/fullness'
+import { relativeTime } from '../lib/relativeTime'
 import { useFetch } from '../lib/useFetch'
 
 /** US-15: every lot with how full it is. Public; never asks to sign in. */
@@ -35,10 +36,15 @@ export function LotListPage() {
 
 function LotRow({ lot }: { lot: LotListItem }) {
   const { summary } = lot
-  const openPercent = displayOpenPercent(summary)
+  const recentPercent = displayOpenPercent(summary)
+  const oldPercent = lastReadingPercent(summary)
+  const openPercent = recentPercent ?? oldPercent
   const fullness = fullnessFor(openPercent)
   const hasData = openPercent !== null
   const pct = openPercent ?? 0
+  // With no recent readings, the last ones still show, labeled with their age.
+  const lastReading =
+    oldPercent !== null && summary.lastObservedAt ? `Last reading ${relativeTime(summary.lastObservedAt)}` : null
 
   return (
     <li>
@@ -48,13 +54,17 @@ function LotRow({ lot }: { lot: LotListItem }) {
           <ScrambleText className="lot-row__count" text={`${summary.free}/${summary.total} open`} />
         </div>
         <div
-          className={`bar bar--${fullness.level}`}
+          className={`bar bar--${fullness.level}${lastReading ? ' bar--old' : ''}`}
           role="meter"
           aria-label={`${lot.name} open spaces`}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={hasData ? pct : undefined}
-          aria-valuetext={hasData ? `${pct}% open, ${fullness.label}` : 'no recent data'}
+          aria-valuetext={
+            hasData
+              ? `${pct}% open, ${fullness.label}${lastReading ? `, ${lastReading.toLowerCase()}` : ''}`
+              : 'no recent data'
+          }
         >
           <div className="bar__fill" style={{ width: hasData ? `${pct}%` : '100%' }} />
         </div>
@@ -68,7 +78,11 @@ function LotRow({ lot }: { lot: LotListItem }) {
           ) : (
             <span className="muted">no recent data</span>
           )}
-          {summary.isStale && <span className="stale-note">Some data out of date</span>}
+          {lastReading ? (
+            <span className="stale-note">{lastReading}</span>
+          ) : (
+            summary.isStale && <span className="stale-note">Some data out of date</span>
+          )}
         </div>
       </Link>
     </li>

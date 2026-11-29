@@ -1283,6 +1283,19 @@
             "title": "Isstale",
             "type": "boolean"
           },
+          "lastObservedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest observation of any nonclosed space, fresh or not (the photo's capture time); null when no nonclosed space has ever been observed",
+            "title": "Lastobservedat"
+          },
           "occupied": {
             "title": "Occupied",
             "type": "integer"

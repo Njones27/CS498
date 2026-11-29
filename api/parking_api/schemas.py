@@ -68,6 +68,13 @@ class LotSummary(CamelModel):
     has_recent_data: bool = Field(
         description="At least one nonclosed space has a fresh observation"
     )
+    last_observed_at: datetime | None = Field(
+        default=None,
+        description=(
+            "Newest observation of any nonclosed space, fresh or not (the photo's capture "
+            "time); null when no nonclosed space has ever been observed"
+        ),
+    )
 
 
 class LotListItem(CamelModel):

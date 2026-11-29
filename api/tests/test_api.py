@@ -136,6 +136,7 @@ def test_lots_lists_only_published(client):
         "openPercent": None,
         "isStale": False,
         "hasRecentData": False,
+        "lastObservedAt": None,
     }
 
 

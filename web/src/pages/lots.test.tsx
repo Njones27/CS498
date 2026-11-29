@@ -119,6 +119,38 @@ describe('lot list', () => {
     expect(screen.queryByText(/sign in/i)).toBeNull()
   })
 
+  it('shows the last readings with their age when none are recent', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-29T07:20:00Z'))
+    try {
+      mockFetch({
+        'GET /lots': {
+          body: [
+            lot({
+              free: 91, occupied: 57, unknown: 31, total: 179, openPercent: null, hasRecentData: false,
+              isStale: true, lastObservedAt: '2026-11-28T22:20:00Z',
+            }),
+            lot({ free: 0, total: 10, openPercent: null, hasRecentData: false, lastObservedAt: null }, 'Lot B'),
+          ],
+        },
+      })
+      renderApp('/')
+      const rows = await screen.findAllByTestId('lot-row')
+      expect(within(rows[0]).getByText('51% open')).toBeInTheDocument()
+      expect(within(rows[0]).getByText('Plenty')).toBeInTheDocument()
+      expect(within(rows[0]).getByText('Last reading 9 hours ago')).toBeInTheDocument()
+      expect(within(rows[0]).queryByText('Some data out of date')).toBeNull()
+      expect(within(rows[0]).queryByText('no recent data')).toBeNull()
+      const meter = within(rows[0]).getByRole('meter')
+      expect(meter).toHaveAttribute('aria-valuenow', '51')
+      expect(meter).toHaveAttribute('aria-valuetext', '51% open, Plenty, last reading 9 hours ago')
+      expect(meter).toHaveClass('bar--old')
+      expect(within(rows[1]).getByText('no recent data')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('classifies the same whole percent it displays', async () => {
     mockFetch({ 'GET /lots': { body: [lot({ openPercent: 29.6 })] } })
     renderApp('/')

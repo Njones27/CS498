@@ -214,6 +214,7 @@ def test_lot_summary_math():
         "openPercent": 28,
         "isStale": False,
         "hasRecentData": True,
+        "lastObservedAt": NOW - timedelta(minutes=1),
     }
 
 
@@ -222,8 +223,17 @@ def test_lot_summary_without_recent_data():
     assert out["openPercent"] is None
     assert out["hasRecentData"] is False
     assert out["isStale"] is True
+    assert out["lastObservedAt"] == NOW - timedelta(minutes=60)
+    assert out["free"] == 1 and out["total"] == 2
     empty = lot_summary(make_lot(), make_layout(2), [], [], NOW)
     assert empty["openPercent"] is None and empty["isStale"] is False
+    assert empty["lastObservedAt"] is None
+
+
+def test_lot_summary_last_observed_skips_closed_spaces():
+    statuses = [st("s0", SpaceState.FREE, 90), st("s1", SpaceState.OCCUPIED, 45)]
+    out = lot_summary(make_lot(), make_layout(2), statuses, [closure(["s1"])], NOW)
+    assert out["lastObservedAt"] == NOW - timedelta(minutes=90)
 
 
 # --- auth -------------------------------------------------------------------

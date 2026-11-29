@@ -152,10 +152,14 @@ def lot_summary(
         r["state"] != SpaceState.CLOSED and r["observedAt"] and not r["stale"] for r in rows
     )
     open_percent = round(counts["free"] / total * 100) if has_recent and total > 0 else None
+    observed = [
+        r["observedAt"] for r in rows if r["state"] != SpaceState.CLOSED and r["observedAt"]
+    ]
     return {
         **counts,
         "total": total,
         "openPercent": open_percent,
         "isStale": _is_stale(rows),
         "hasRecentData": has_recent,
+        "lastObservedAt": max(observed) if observed else None,
     }

@@ -118,6 +118,7 @@ a { color: var(--accent); }
 .bar--plenty .bar__fill { background: var(--plenty); }
 .bar--filling .bar__fill { background: var(--filling); }
 .bar--nearly-full .bar__fill { background: var(--nearly-full); }
+.bar--old .bar__fill { opacity: 0.55; }
 .bar--no-data .bar__fill {
   background: repeating-linear-gradient(45deg, var(--no-data) 0 6px, var(--no-data-alt) 6px 12px);
 }
