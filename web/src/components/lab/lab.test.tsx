@@ -38,6 +38,13 @@ describe('lab components', () => {
     expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeInTheDocument()
   })
 
+  it('Dynamic Button keeps no fixed width once its label settles, so the label is never clipped', () => {
+    const { rerender } = render(<DynamicButton type="button">Save</DynamicButton>)
+    rerender(<DynamicButton type="button">Saving…</DynamicButton>)
+    rerender(<DynamicButton type="button">Save</DynamicButton>)
+    expect(screen.getByRole('button', { name: 'Save' }).style.width).toBe('')
+  })
+
   it('Scramble Text shows its value as plain text', () => {
     const { rerender } = render(<ScrambleText text="3/10 open" />)
     rerender(<ScrambleText text="4/10 open" />)
