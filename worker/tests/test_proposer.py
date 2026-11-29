@@ -40,22 +40,13 @@ def jpeg(bgr: np.ndarray) -> bytes:
     return buf.tobytes()
 
 
-WHITE = (235, 235, 235)
-YELLOW = (40, 190, 230)  # BGR
-
-
-def double_row(
-    img: np.ndarray,
-    top: int,
-    missing: dict[int, set[int]] | None = None,
-    colour: tuple[int, int, int] = WHITE,
-) -> list:
+def double_row(img: np.ndarray, top: int, missing: dict[int, set[int]] | None = None) -> list:
     """Two back-to-back rows of `N_STALLS` stalls sharing a row line at ``top + DEPTH``.
 
     ``missing`` maps row (0 = upper) to divider indices left unpainted. Returns the stall
     rectangles (x0, y0, x1, y1) in photo px, upper row first."""
     missing = missing or {}
-    white = colour
+    white = (235, 235, 235)
     mid = top + DEPTH
     x1 = X0 + N_STALLS * PITCH
     cv2.line(img, (X0, mid), (x1, mid), white, LINE)
@@ -225,39 +216,6 @@ def test_row_runs_on_past_the_border():
     cut = [s for s in stalls if s.partial]
     assert len(cut) == 2 and all(max(x for x, _ in s.polygon) == 1.0 for s in cut)
     assert all(s.evidence < 0.1 for s in cut)  # a filled stall, mostly in view
-
-
-def test_yellow_stalls_on_a_white_grid_keep_their_rows():
-    """A lot painted twice over (yellow stalls on a white marching-band grid): the white lines
-    running across the stalls must not cut the rows, only the yellow row line does."""
-    img = asphalt()
-    truth = double_row(img, 200, colour=YELLOW)
-    for y in (200 + int(0.4 * DEPTH), 200 + DEPTH + int(0.7 * DEPTH)):
-        cv2.line(img, (60, y), (SIZE - 60, y), WHITE, LINE)
-    stalls = proposer().propose(jpeg(img))
-    assert len(stalls) == 2 * N_STALLS
-    props = to_px(stalls)
-    assert all(best_match(rect_poly(r), props)[1] > 0.8 for r in truth)
-
-
-def test_hatched_area_is_not_a_stall():
-    """A hatched no-parking area at the end of a row (an access aisle), outlined by the row's
-    dividers like a stall, is left out."""
-    img = asphalt()
-    truth = double_row(img, 200)
-    x0, x1 = X0 + N_STALLS * PITCH, X0 + (N_STALLS + 1) * PITCH
-    y0, y1 = 200 + DEPTH, 200 + 2 * DEPTH
-    cv2.line(img, (x1, y0), (x1, y1), WHITE, LINE)
-    stripes = np.zeros_like(img)
-    for k in range(-DEPTH, PITCH, 14):  # 45 degree stripes, clipped to the area below
-        cv2.line(stripes, (x0 + k, y1), (x0 + k + DEPTH, y0), WHITE, LINE)
-    area = np.zeros(img.shape[:2], bool)
-    area[y0 + LINE : y1, x0 + LINE : x1 - LINE] = True
-    img[area & (stripes[:, :, 0] > 0)] = WHITE
-    stalls = proposer().propose(jpeg(img))
-    props = to_px(stalls)
-    assert all(best_match(rect_poly(r), props)[1] > 0.8 for r in truth)
-    assert best_match(rect_poly((x0, y0, x1, y1)), props)[1] < 0.3
 
 
 def test_empty_photo_proposes_nothing():

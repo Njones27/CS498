@@ -29,7 +29,7 @@ from . import rows as R
 from .angled import car_stalls, paint_misses_cars, parked_cars
 from .cars import Car, car_boxes, to_frame
 from .frame import Frame, make_frame
-from .lines import WHITE, YELLOW, divider_angle, paint_layers, segments, stroke_width
+from .lines import divider_angle, paint_mask, segments, stroke_width
 
 ALGO_VERSION = "proposer-1"
 COORD_DIGITS = 4
@@ -53,21 +53,6 @@ EVIDENCE_DIVIDER = 0.35
 EVIDENCE_CAR = 0.3
 DIVIDER_SEEN = 0.5
 """Painted share of the row depth at which a divider counts as fully seen."""
-ONE_COLOUR = 0.8
-"""When at least this share of the divider strokes is one colour (yellow, or white), only that
-colour's paint shapes the rows: a lot painted twice over, such as yellow stalls on a white
-marching-band grid, must not have its rows cut at the other grid's lines."""
-OTHER_GRID = 0.2
-"""Share of the row-line strokes the other colour must have to count as a second grid; a few
-yellow pixels on a white lot (a yellow car's edge, a kerb) are not one."""
-HATCHED = 4
-"""A stall with at least this many hatch stripe edges inside (`hatch_stripes`; LSD finds both
-edges of a stripe) is a hatched no-parking area, such as an access aisle, not a stall."""
-STRIPE_LEN = 0.4
-"""Hatch stripe edges are at least this share of the pitch long."""
-STRIPE_SLANT = (20.0, 70.0)
-"""Hatch stripes run at this many degrees to the dividers; a car's outline and the stall's
-own lines run along or across them."""
 CAR_CENTRED = 0.3
 """A car is in a stall when its centre is within this share of the stall width of the
 stall's centre line (and between the stall's ends)."""
@@ -151,65 +136,11 @@ def _fit_depths(frame: Frame, bands: list[R.Band], vert: np.ndarray, stroke: flo
     return depth
 
 
-def lot_paint(vert: np.ndarray, horiz: np.ndarray, colour: np.ndarray) -> np.ndarray:
-    """uint8 0/1 mask of the paint that belongs to the stalls. When the white and yellow
-    divider strokes (``vert``) are mostly one colour (`ONE_COLOUR`) and the other colour draws
-    row-line strokes (``horiz``) of its own (at least `OTHER_GRID` of them), that other colour
-    is left out: it is a second grid that would cut the rows. Otherwise all the paint counts."""
-
-    def counts(strokes: np.ndarray) -> tuple[int, int]:
-        on = strokes > 0
-        return int((colour[on] == WHITE).sum()), int((colour[on] == YELLOW).sum())
-
-    paint = colour > 0
-    white, yellow = counts(vert)
-    across_white, across_yellow = counts(horiz)
-    across = across_white + across_yellow
-    if white + yellow == 0 or across == 0:
-        return paint.astype(np.uint8)
-    if yellow >= ONE_COLOUR * (white + yellow) and across_white >= OTHER_GRID * across:
-        paint &= colour != WHITE
-    elif white >= ONE_COLOUR * (white + yellow) and across_yellow >= OTHER_GRID * across:
-        paint &= colour != YELLOW
-    return paint.astype(np.uint8)
-
-
-def hatch_stripes(stall: R.FrameStall, stripes: np.ndarray) -> int:
-    """Hatch stripes inside the stall: diagonal paint edges (``stripes``, frame px) at least
-    `STRIPE_LEN` of the pitch long whose middle is in the stall."""
-    if len(stripes) == 0:
-        return 0
-    mid = (stripes[:, :2] + stripes[:, 2:]) / 2.0
-    inside = (
-        (mid[:, 0] > stall.x0)
-        & (mid[:, 0] < stall.x1)
-        & (mid[:, 1] > stall.y0)
-        & (mid[:, 1] < stall.y1)
-    )
-    return int(inside.sum())
-
-
-def diagonal_segments(painted: np.ndarray, pitch: float) -> np.ndarray:
-    """Edges of the lot's paint (frame px, ``[N, 4]``) that run at a slant to the dividers and
-    are long enough to be hatching, not a car's outline or a painted number."""
-    if not painted.any():
-        return np.zeros((0, 4))
-    found = cv2.createLineSegmentDetector().detect(painted * 255)[0]
-    if found is None:
-        return np.zeros((0, 4))
-    segs = found.reshape(-1, 4).astype(np.float64)
-    d = segs[:, 2:] - segs[:, :2]
-    angle = np.degrees(np.arctan2(np.abs(d[:, 1]), np.abs(d[:, 0])))
-    slant = (angle >= STRIPE_SLANT[0]) & (angle <= STRIPE_SLANT[1])
-    long = np.hypot(d[:, 0], d[:, 1]) >= STRIPE_LEN * pitch
-    return segs[slant & long]
-
-
 def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.FrameStall]]]:
     """Stall rows in the divider frame, from the paint and the car boxes (photo px)."""
     height, width = bgr.shape[:2]
     side = max(height, width)
-    mask, colour = paint_layers(bgr)
+    mask = paint_mask(bgr)
     stroke = stroke_width(mask)
     angle = divider_angle(segments(mask), stroke, side)
     if angle is None and len(boxes):
@@ -218,10 +149,7 @@ def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.Fr
         angle = 90.0 if tall else 0.0
     frame = make_frame(angle, width, height)
     cars = to_frame(boxes, frame)
-    colour = frame.warp(colour)
     vert, horiz = R.stroke_masks(frame.warp(mask), stroke, side)
-    painted = lot_paint(vert, horiz, colour)
-    vert, horiz = vert * painted, horiz * painted
     vert = R.mask_cars(vert, cars, stroke)
     bands = R.find_bands(vert, horiz, stroke, side)
     pitch = depth = None
@@ -234,12 +162,10 @@ def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.Fr
         depth = _fit_depths(frame, bands, vert, stroke)
     rows: list[list[R.FrameStall]] = []
     if pitch:
-        stripes = diagonal_segments(painted, pitch)
         for band in bands:
             peaks = R.column_peaks(vert, band, stroke)
             stalls = R.row_stalls(R.select_dividers(peaks, pitch), pitch, band, cars)
             stalls = R.extend_to_edge(stalls, pitch, band, frame)
-            stalls = [s for s in stalls if hatch_stripes(s, stripes) < HATCHED]
             if stalls:
                 rows.append(stalls)
     placed = [s for row in rows for s in row]

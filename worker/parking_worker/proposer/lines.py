@@ -21,8 +21,6 @@ SEGMENT_FRAC = 0.02
 """Line segments shorter than this share of the long side are ignored for the angle."""
 ANGLE_TOL_DEG = 4.0
 """A segment belongs to a line family when its direction is within this of the family's."""
-WHITE, YELLOW, BLUE = 1, 2, 3
-"""Paint colours in `paint_layers`. Blue marks accessible stalls, in a lot of either colour."""
 
 
 def _odd(n: float) -> int:
@@ -31,17 +29,11 @@ def _odd(n: float) -> int:
 
 
 def paint_mask(bgr: np.ndarray) -> np.ndarray:
-    """uint8 0/1 mask of painted lines: bright against the local asphalt, and white, yellow or
-    blue (accessible stalls).
+    """uint8 0/1 mask of painted lines: bright against the local asphalt, and white or yellow.
 
     The brightness threshold is relative (top-hat against a local opening, cut at a share of
     the brightest paint), so a dull overcast photo and a sunny one both work.
     """
-    return paint_layers(bgr)[0]
-
-
-def paint_layers(bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """`paint_mask` and the paint's colour: uint8 `WHITE`, `YELLOW` or `BLUE` (0 off paint)."""
     side = max(bgr.shape[:2])
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     hue, sat, val = cv2.split(hsv)
@@ -51,17 +43,11 @@ def paint_layers(bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     )
     level = float(np.percentile(tophat[::3, ::3], 99.5))
     if level < MIN_CONTRAST:
-        empty = np.zeros(bgr.shape[:2], dtype=np.uint8)
-        return empty, empty.copy()
+        return np.zeros(bgr.shape[:2], dtype=np.uint8)
     bright = tophat > max(MIN_CONTRAST, CONTRAST_SHARE * level)
     white = sat < max(50.0, float(np.median(sat[::3, ::3])) + 30.0)
     yellow = (hue >= 15) & (hue <= 40) & (sat >= 60)
-    blue = (hue >= 90) & (hue <= 130) & (sat >= 80)
-    colour = np.zeros(bgr.shape[:2], dtype=np.uint8)
-    colour[bright & white] = WHITE
-    colour[bright & yellow] = YELLOW
-    colour[bright & blue] = BLUE
-    return (colour > 0).astype(np.uint8), colour
+    return (bright & (white | yellow)).astype(np.uint8)
 
 
 def stroke_width(mask: np.ndarray) -> float:
