@@ -61,6 +61,8 @@ describe('toDraftUpdate', () => {
       outlines: draftFixture().viewpoints[0].outlines,
       outlineReview: { 'A-01': { source: 'drawn', status: 'accepted' } },
       rejectedStalls: [],
+      crop: null,
+      keepCrop: false,
     })
   })
 })
@@ -250,6 +252,24 @@ describe('useDraftLayout', () => {
     expect(hook.result.current.dirty).toBe(true) // one more save makes sure the server has it too
     act(() => hook.result.current.undo())
     expect(views()[1].rejectedStalls).toEqual([])
+  })
+
+  it('a new photo keeps a crop saved for future uploads and drops one that was not', async () => {
+    const crop = { x: 0.1, y: 0.2, w: 0.5, h: 0.5 }
+    const cropped = (d: DraftLayout): DraftLayout => ({
+      ...d,
+      viewpoints: d.viewpoints.map((v) => ({ ...v, crop, keepCrop: v.viewId === 'V1' })),
+    })
+    const { hook } = await loaded({ [`GET ${URL}`]: { body: cropped(draftFixture()) } })
+    const photo = (viewId: string) =>
+      act(async () => {
+        await hook.result.current.refreshReferenceImages({ lotId: 'test-lot', viewId, referenceImage: v2Photo })
+      })
+    await photo('V1')
+    expect(hook.result.current.draft!.viewpoints[0].crop).toEqual(crop)
+    await photo('V2')
+    expect(hook.result.current.draft!.viewpoints[1].crop).toBeNull()
+    expect(hook.result.current.dirty).toBe(true) // one more save makes sure the server has it too
   })
 
   it("refreshReferenceImages ignores an upload for another lot", async () => {

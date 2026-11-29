@@ -9,6 +9,7 @@ import pytest
 from parking_core.adapters.memory import build_memory_adapters
 from parking_core.errors import PermanentJobError
 from parking_core.models import (
+    Crop,
     Cutoffs,
     Lot,
     ProposalJobMessage,
@@ -49,7 +50,7 @@ class FakeProposer:
         self.result = [STALL] if result is None else result
         self.photos: list[bytes] = []
 
-    def propose(self, image: bytes) -> list[ProposedStall]:
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
         self.photos.append(image)
         if isinstance(self.result, Exception):
             raise self.result

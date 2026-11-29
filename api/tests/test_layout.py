@@ -334,7 +334,35 @@ def test_new_viewpoint_is_added(client, admin_headers):
         "outlines": {},
         "outlineReview": {},
         "rejectedStalls": [],
+        "crop": None,
+        "keepCrop": False,
     }
+
+
+def test_crop_is_saved_and_kept_when_left_out(client, admin_headers):
+    body = as_body(get_draft(client, admin_headers))
+    v1 = next(v for v in body["viewpoints"] if v["viewId"] == "V1")
+    v1["crop"] = {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6}
+    v1["keepCrop"] = True
+    r = put(client, admin_headers, body)
+    assert r.status_code == 200, r.text
+    assert view(r.json(), "V1")["crop"] == {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6}
+    assert view(r.json(), "V1")["keepCrop"] is True
+    # An editor tab from before crops existed doesn't send them: they stay as stored.
+    body = as_body(r.json())
+    for v in body["viewpoints"]:
+        v.pop("crop", None)
+        v.pop("keepCrop", None)
+    r = put(client, admin_headers, body)
+    assert view(r.json(), "V1")["crop"] == {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6}
+    assert view(r.json(), "V1")["keepCrop"] is True
+
+
+def test_crop_must_lie_inside_the_photo(client, admin_headers):
+    body = as_body(get_draft(client, admin_headers))
+    body["viewpoints"][0]["crop"] = {"x": 0.6, "y": 0.0, "w": 0.6, "h": 1.0}
+    r = put(client, admin_headers, body)
+    assert r.status_code == 422
 
 
 def test_viewpoints_cannot_be_removed(client, admin_headers):

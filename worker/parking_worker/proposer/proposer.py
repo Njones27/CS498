@@ -22,25 +22,30 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 from parking_core.layouts import is_valid_quad
-from parking_core.models import ProposedStall, Rect, touches_photo_edge
+from parking_core.models import Crop, ProposedStall, Rect, touches_photo_edge
 
 from ..scorers.acpds_yolo import CarDetector, Detection, decode_photo
 from . import rows as R
 from .angled import car_stalls, paint_misses_cars, parked_cars
 from .cars import Car, car_boxes, to_frame
+from .crop import crop_box, uncrop
 from .frame import Frame, make_frame
-from .lines import divider_angle, paint_mask, segments, stroke_width
+from .ground import GroundFrame, ground_frame
+from .lines import divider_angle, paint_colors, segments, stroke_width
 
 ALGO_VERSION = "proposer-1"
 COORD_DIGITS = 4
 """Outline corners are stored to 4 decimals (0.2 px on a 2000 px photo), like drawn outlines,
 which keeps a run of many hundreds of stalls well inside a DynamoDB item."""
 WORK_SIDE = 2000
-"""Photos with a longer side are downscaled to it first: a drone frame is 4000-8000 px wide,
-and stall lines stay several pixels wide at 2000 px. `LayoutProposerImpl` decodes the photo at
-this size, so the car detector (which sees at most `yolo_imgsz`, 1280 px) and the paint pass for
-a photo taken at an angle never touch the full-size pixels; outlines are photo fractions, so the
-result does not depend on the size worked at."""
+"""The paint pass downscales a photo (or crop) with a longer side to it first: a drone frame is
+4000-8000 px wide, and stall lines stay several pixels wide at 2000 px. Outlines are photo
+fractions, so the result does not depend on the size worked at."""
+DETECT_SIDE = 4000
+"""`LayoutProposerImpl` decodes the photo with its long side at most this (a 48 MP drone frame
+decodes at half size, several times faster than in full). It is twice `WORK_SIDE` so that a crop
+still has the pixels for the paint pass, and so that the car detector, which looks in tiles
+(`tiles.detect_tiled`), still sees the small cars of a far-away drone shot."""
 MIN_PARTIAL = 0.3
 """A stall the photo cuts off is proposed as partial if at least this share of it is in view:
 its outline is the part in view (up to the photo's border, `touches_photo_edge`) and its
@@ -65,10 +70,15 @@ class LayoutProposerImpl:
         self.car_detector = car_detector
         self.model_version = f"{ALGO_VERSION}|lines" + ("+cars" if car_detector else "")
 
-    def propose(self, image: bytes) -> list[ProposedStall]:
-        bgr = decode_photo(image, max_side=WORK_SIDE)
+    def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
+        photo = decode_photo(image, max_side=DETECT_SIDE)
+        height, width = photo.shape[:2]
+        box = crop_box(crop, width, height)
+        bgr = photo[box[1] : box[3], box[0] : box[2]]
         detections = self.car_detector(bgr) if self.car_detector is not None else []
-        return propose_stalls(bgr, detections)
+        # Inside a crop its borders are not the photo's: rows end at their last divider.
+        cropped = box != (0, 0, width, height)
+        return uncrop(propose_stalls(bgr, detections, to_edge=not cropped), box, width, height)
 
 
 def evidence(stall: R.FrameStall) -> float:
@@ -136,20 +146,59 @@ def _fit_depths(frame: Frame, bands: list[R.Band], vert: np.ndarray, stroke: flo
     return depth
 
 
-def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.FrameStall]]]:
-    """Stall rows in the divider frame, from the paint and the car boxes (photo px)."""
+ONE_COLOUR = 0.75
+"""Divider paint at least this much yellow means the stalls are painted yellow."""
+OTHER_COLOUR = 0.1
+"""...and white paint, at least this share of all paint, is something else on the lot."""
+
+
+def _stall_color(
+    vert: np.ndarray, yellow_frame: np.ndarray, white: np.ndarray, yellow: np.ndarray
+) -> np.ndarray | None:
+    """The yellow mask when the stall dividers are painted yellow on a lot with plenty of white
+    paint as well (lanes, an old layout, the lot's border), else None (use all the paint).
+
+    Only yellow: white is the usual stall colour, and the yellow and blue next to white
+    stalls are mostly cars, curbs and accessible stalls, which the row finder already sorts out.
+    """
+    divider = int(vert.sum())
+    if divider == 0:
+        return None
+    share_yellow = float((vert & yellow_frame).sum()) / divider
+    total = float(white.sum() + yellow.sum())
+    if share_yellow >= ONE_COLOUR and white.sum() >= OTHER_COLOUR * total:
+        return yellow
+    return None
+
+
+def find_rows(
+    bgr: np.ndarray, boxes: np.ndarray, to_edge: bool = True
+) -> tuple[Frame | GroundFrame, list[list[R.FrameStall]]]:
+    """Stall rows in the divider frame, from the paint and the car boxes (photo px). With
+    ``to_edge``, a row ending near the photo's border runs on to it (the photo cut it off)."""
     height, width = bgr.shape[:2]
     side = max(height, width)
-    mask = paint_mask(bgr)
+    white, yellow = paint_colors(bgr)
+    mask = white | yellow
     stroke = stroke_width(mask)
-    angle = divider_angle(segments(mask), stroke, side)
+    segs = segments(mask)
+    angle = divider_angle(segs, stroke, side)
     if angle is None and len(boxes):
         # No paint: cars park along the stall's depth, so dividers run along the boxes' long side.
         tall = np.median(boxes[:, 3] - boxes[:, 1]) >= np.median(boxes[:, 2] - boxes[:, 0])
         angle = 90.0 if tall else 0.0
-    frame = make_frame(angle, width, height)
+    # A photo taken at an angle: undo its perspective so stalls are rectangles again (else
+    # the plain rotation, as for a photo from straight above).
+    frame: Frame | GroundFrame = ground_frame(segs, stroke, width, height) or make_frame(
+        angle, width, height
+    )
     cars = to_frame(boxes, frame)
     vert, horiz = R.stroke_masks(frame.warp(mask), stroke, side)
+    stall_paint = _stall_color(vert, frame.warp(yellow), white, yellow)
+    if stall_paint is not None:
+        # Stalls painted in one colour: lines in the other (a lane, an old layout) are not
+        # row lines and must not split the rows.
+        vert, horiz = R.stroke_masks(frame.warp(stall_paint), stroke, side)
     vert = R.mask_cars(vert, cars, stroke)
     bands = R.find_bands(vert, horiz, stroke, side)
     pitch = depth = None
@@ -165,7 +214,8 @@ def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.Fr
         for band in bands:
             peaks = R.column_peaks(vert, band, stroke)
             stalls = R.row_stalls(R.select_dividers(peaks, pitch), pitch, band, cars)
-            stalls = R.extend_to_edge(stalls, pitch, band, frame)
+            if to_edge:
+                stalls = R.extend_to_edge(stalls, pitch, band, frame)
             if stalls:
                 rows.append(stalls)
     placed = [s for row in rows for s in row]
@@ -174,22 +224,62 @@ def find_rows(bgr: np.ndarray, boxes: np.ndarray) -> tuple[Frame, list[list[R.Fr
         c for c in cars if not any(s.x0 <= c.cx <= s.x1 and s.y0 <= c.cy <= s.y1 for s in placed)
     ]
     rows.extend(R.car_rows(loose, pitch, depth))
+    hatch = _diagonal_segments(segs, frame)
+    rows = [kept for row in rows if (kept := [s for s in row if not _hatched(s, hatch)])]
     return frame, rows
 
 
-def propose_stalls(bgr: np.ndarray, detections: Sequence[Detection]) -> list[ProposedStall]:
+HATCH_ANGLE = (25.0, 65.0)
+"""Painted segments this far (degrees) from both the dividers and the row lines are hatching."""
+HATCHED = 1.5
+"""A stall holding diagonal paint at least this many times its depth in length is a hatched
+no-parking area (an access aisle beside an accessible stall, a fire lane), not a stall.
+Painted numbers and wheelchair symbols are too short to count as segments at all."""
+
+
+def _diagonal_segments(segs: np.ndarray, frame: Frame | GroundFrame) -> np.ndarray:
+    """Segments at a slant to the stall grid, in the frame: (x mid, y mid, length) rows."""
+    if len(segs) == 0:
+        return np.zeros((0, 3))
+    a = frame.to_frame(segs[:, :2])
+    b = frame.to_frame(segs[:, 2:4])
+    d = b - a
+    angle = np.degrees(np.arctan2(np.abs(d[:, 1]), np.abs(d[:, 0])))
+    lo, hi = HATCH_ANGLE
+    keep = (angle >= lo) & (angle <= hi)
+    mid = (a + b) / 2
+    return np.column_stack([mid[keep], np.hypot(d[keep, 0], d[keep, 1])])
+
+
+def _hatched(stall: R.FrameStall, hatch: np.ndarray) -> bool:
+    if stall.car or len(hatch) == 0:
+        return False
+    inside = (
+        (hatch[:, 0] > stall.x0)
+        & (hatch[:, 0] < stall.x1)
+        & (hatch[:, 1] > stall.y0)
+        & (hatch[:, 1] < stall.y1)
+    )
+    return float(hatch[inside, 2].sum()) >= HATCHED * (stall.y1 - stall.y0)
+
+
+def propose_stalls(
+    bgr: np.ndarray, detections: Sequence[Detection], to_edge: bool = True
+) -> list[ProposedStall]:
     """Proposed stalls for a decoded BGR photo, sorted by row then column: from the paint, or,
     when the paint leaves most parked cars outside its stalls (a photo taken at an angle), one
     stall per parked car (`angled.car_stalls`)."""
-    found = paint_stalls(bgr, detections)
+    found = paint_stalls(bgr, detections, to_edge)
     height, width = bgr.shape[:2]
     cars = parked_cars(detections)
     if paint_misses_cars(found, cars, width, height):
-        return car_stalls(cars, width, height, bgr)
+        return car_stalls(cars, width, height, bgr, WORK_SIDE)
     return found
 
 
-def paint_stalls(bgr: np.ndarray, detections: Sequence[Detection]) -> list[ProposedStall]:
+def paint_stalls(
+    bgr: np.ndarray, detections: Sequence[Detection], to_edge: bool = True
+) -> list[ProposedStall]:
     """Stalls from the painted lines (cars add rows, fills and evidence)."""
     height, width = bgr.shape[:2]
     scale = min(1.0, WORK_SIDE / max(height, width))
@@ -199,7 +289,7 @@ def paint_stalls(bgr: np.ndarray, detections: Sequence[Detection]) -> list[Propo
         work = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
     wh, ww = work.shape[:2]
     boxes = car_boxes(detections, width, height) * scale
-    frame, rows = find_rows(work, boxes)
+    frame, rows = find_rows(work, boxes, to_edge)
 
     kept: list[tuple[float, list[tuple[R.FrameStall, np.ndarray, float]]]] = []
     for row in rows:

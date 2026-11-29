@@ -10,6 +10,7 @@ import {
   polygonCenter,
   polygonToSvgPoints,
 } from './photo/geom'
+import { cropFromBox, outsideCropPath, withCrop, type Crop } from './crop'
 import { placeFromPhoto } from './photoGrid'
 import { ProposalReview } from './ProposalReview'
 import {
@@ -192,6 +193,17 @@ export function ReferencePhotoPanel({
   ) {
     setPhotoSrc(referenceUrl)
     setPhotoState('loading')
+  }
+
+  // Cropping the photo to the lot: the box drawn so far, and "save crop for future uploads?".
+  const [cropping, setCropping] = useState(false)
+  const [cropBox, setCropBox] = useState<Crop | null>(null)
+  const [keepCropDraft, setKeepCropDraft] = useState(false)
+  // Switching viewpoint ends cropping: a crop frames one camera position.
+  const [cropView, setCropView] = useState(currentViewId)
+  if (cropView !== currentViewId) {
+    setCropView(currentViewId)
+    setCropping(false)
   }
 
   // Explicit drawing mode state: true when user is placing corners
@@ -622,6 +634,7 @@ export function ReferencePhotoPanel({
   })
 
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (cropping) return
     if (performance.now() - boxReleasedAt.current < BOX_CLICK_WINDOW_MS) {
       boxReleasedAt.current = -Infinity
       return
@@ -650,6 +663,49 @@ export function ReferencePhotoPanel({
     }
   }
 
+  /** While cropping, a drag on the photo draws the crop (replacing the one shown). */
+  const startCropDrag = (svg: SVGSVGElement, start: Point) => {
+    const onMove = (ev: PointerEvent) => {
+      const next = cropFromBox(start, getSvgPoint(svg, ev.clientX, ev.clientY, svgWidth, svgHeight))
+      if (next) setCropBox(next)
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+      stopBox.current = null
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    stopBox.current = stop
+  }
+
+  const startCropping = () => {
+    if (!currentViewpoint) return
+    setCropBox(currentViewpoint.crop ?? null)
+    setKeepCropDraft(currentViewpoint.keepCrop ?? false)
+    setClicks([])
+    setIsDrawing(false)
+    onSelectSpace(null)
+    setCropping(true)
+  }
+
+  /** Store the crop (or none) on this viewpoint and save, so Find stalls on the server sees it too. */
+  const commitCrop = (crop: Crop | null) => {
+    if (!currentViewpoint) return
+    onChange(withCrop(draft, currentViewpoint.viewId, crop, keepCropDraft))
+    setCropping(false)
+    setStatusNotice(
+      crop === null
+        ? `Crop cleared. Find stalls looks at the whole photo in ${currentViewpoint.viewId}.`
+        : keepCropDraft
+          ? `Cropped. New photos for ${currentViewpoint.viewId} keep this crop.`
+          : `Cropped. Find stalls looks only inside the crop in ${currentViewpoint.viewId}.`,
+    )
+    void onSave?.()
+  }
+
   /** Press on empty photo: a drag draws a box (for the space being outlined, or a new one); a click falls through to handleSvgClick. */
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     const svg = svgRef.current
@@ -658,6 +714,10 @@ export function ReferencePhotoPanel({
     stopBox.current?.()
     const { clientX: x0, clientY: y0 } = e
     const start = getSvgPoint(svg, x0, y0, svgWidth, svgHeight)
+    if (cropping) {
+      startCropDrag(svg, start)
+      return
+    }
     let moved = false
     const onMove = (ev: PointerEvent) => {
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < BOX_THRESHOLD_PX) return
@@ -866,6 +926,8 @@ export function ReferencePhotoPanel({
   }
   const finder = useStallFinder(lotId, currentViewpoint?.viewId ?? null, handleStalls)
   const finding = finder.state.phase === 'running'
+  // The crop on the photo: the one being drawn while cropping, else the viewpoint's saved one.
+  const shownCrop = cropping ? cropBox : (currentViewpoint?.crop ?? null)
 
   const outlinedCount = Object.keys(currentViewpoint?.outlines ?? {}).length
   // By label, numbers in order (A-2 before A-10): found stalls get random ids, so stored order is no order.
@@ -978,7 +1040,7 @@ export function ReferencePhotoPanel({
             onClick={() => {
               commitOutlines(forgetRejected(draft, rejectedSkipped.viewId))
               setRejectedSkipped(null)
-              void finder.find()
+              void finder.find(currentViewpoint?.crop)
             }}
           >
             Propose them again
@@ -1025,7 +1087,7 @@ export function ReferencePhotoPanel({
       {currentViewpoint?.referenceImage && outlinedCount === 0 && finder.state.phase === 'idle' && !isUploading && (
         <div className="notice ref-prompt" role="status" data-testid="find-stalls-prompt">
           <span>Find stalls on this photo? Every stall gets a proposed outline to review.</span>
-          <button type="button" className="button button--primary button--sm" onClick={() => void finder.find()}>
+          <button type="button" className="button button--primary button--sm" onClick={() => void finder.find(currentViewpoint?.crop)}>
             Find stalls
           </button>
         </div>
@@ -1107,8 +1169,21 @@ export function ReferencePhotoPanel({
               {currentViewpoint.referenceImage && (
                 <button
                   type="button"
+                  className={`button button--ghost button--sm${cropping ? ' is-active' : ''}`}
+                  onClick={() => (cropping ? setCropping(false) : startCropping())}
+                  disabled={isUploading}
+                  aria-pressed={cropping}
+                  title="Crop the photo to the lot, so Find stalls skips roofs, roads and fields around it"
+                  data-testid="crop-btn"
+                >
+                  {currentViewpoint.crop ? 'Edit crop' : 'Crop'}
+                </button>
+              )}
+              {currentViewpoint.referenceImage && (
+                <button
+                  type="button"
                   className="button button--ghost button--sm"
-                  onClick={() => void finder.find()}
+                  onClick={() => void finder.find(currentViewpoint?.crop)}
                   disabled={finding || isUploading}
                   title="Propose an outline for every stall from the painted lines and parked cars"
                   data-testid="find-stalls-btn"
@@ -1120,6 +1195,40 @@ export function ReferencePhotoPanel({
           )}
         </div>
       </div>
+
+      {cropping && currentViewpoint?.referenceImage && (
+        <div className="notice ref-crop-bar" role="group" aria-label="Crop the reference photo" data-testid="crop-bar">
+          <span>Drag a box over the parking lot. Find stalls looks only inside it.</span>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={keepCropDraft}
+              onChange={(e) => setKeepCropDraft(e.target.checked)}
+              data-testid="keep-crop"
+            />
+            Save crop for future uploads?
+          </label>
+          <span className="ref-crop-bar__actions">
+            <button
+              type="button"
+              className="button button--primary button--sm"
+              onClick={() => commitCrop(cropBox)}
+              disabled={cropBox === null}
+              data-testid="apply-crop"
+            >
+              Apply crop
+            </button>
+            {currentViewpoint.crop && (
+              <button type="button" className="button button--ghost button--sm" onClick={() => commitCrop(null)}>
+                Clear crop
+              </button>
+            )}
+            <button type="button" className="button button--ghost button--sm" onClick={() => setCropping(false)}>
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
 
       {/* + Viewpoint Modal */}
       {isAddingViewpoint && (
@@ -1344,6 +1453,25 @@ export function ReferencePhotoPanel({
                   points={polygonToSvgPoints(suggestion, svgWidth, svgHeight)}
                   vectorEffect="non-scaling-stroke"
                 />
+              )}
+
+              {/* The crop: dims what Find stalls skips (the crop being drawn, else the saved one) */}
+              {shownCrop && (
+                <g className={`ref-crop${cropping ? ' ref-crop--editing' : ''}`} data-testid="photo-crop">
+                  <path
+                    className="ref-crop__outside"
+                    d={outsideCropPath(shownCrop, svgWidth, svgHeight)}
+                    fillRule="evenodd"
+                  />
+                  <rect
+                    className="ref-crop__edge"
+                    x={shownCrop.x * svgWidth}
+                    y={shownCrop.y * svgHeight}
+                    width={shownCrop.w * svgWidth}
+                    height={shownCrop.h * svgHeight}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
               )}
 
               {/* A box being dragged out */}

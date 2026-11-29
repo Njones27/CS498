@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .proposer import LayoutProposerImpl, propose_stalls
+from .tiles import detect_tiled
 
 if TYPE_CHECKING:
     import numpy as np
@@ -34,7 +35,9 @@ class SegCars:  # pragma: no cover - needs ultralytics and the weights
             path, _ = verify_weights(Path(s.models_dir), s.yolo_seg_weights)
             self.model = YoloCarDetector(path, conf=s.yolo_conf, seg=True, imgsz=s.yolo_imgsz)
             limit_threads_to_quota()  # the model's warm-up resets torch to the host's cores
-        return self.model(bgr)
+        # Cars on a far-away drone photo are a few pixels across at the model's input size:
+        # look in tiles so each car keeps near its own size (`tiles.detect_tiled`).
+        return detect_tiled(self.model, bgr, self.settings.yolo_imgsz)
 
 
 def build_proposer(settings: Settings, car_detector: CarDetector | None = None) -> LayoutProposer:

@@ -97,7 +97,7 @@ def process_proposal(
         if proposer is None:
             raise PermanentJobError(NO_PROPOSER)
         photo = _reference_photo(adapters, run)
-        stalls = proposer.propose(photo)
+        stalls = proposer.propose(photo, crop=run.crop)
     except PermanentJobError as exc:
         log.warning("Proposal run %s failed permanently: %s", job.run_id, exc)
         moved = finish(ProposalStatus.FAILED, error=str(exc), completed_at=now())

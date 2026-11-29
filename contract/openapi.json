@@ -321,6 +321,43 @@
         "title": "ClosureReason",
         "type": "string"
       },
+      "Crop": {
+        "description": "The part of a reference photo that shows the lot, as fractions of the photo (0..1).\nFind stalls looks only inside it, so roofs, roads and fields around the lot cannot add\nfalse stalls, and a smaller area is searched faster.",
+        "properties": {
+          "h": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "H",
+            "type": "number"
+          },
+          "w": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "W",
+            "type": "number"
+          },
+          "x": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "title": "Crop",
+        "type": "object"
+      },
       "DraftErrorResponse": {
         "properties": {
           "details": {
@@ -629,6 +666,22 @@
       },
       "DraftViewpoint": {
         "properties": {
+          "crop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Crop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The part of the reference photo that shows the lot; null is the whole photo"
+          },
+          "keepCrop": {
+            "description": "Apply the crop to future reference photos of this viewpoint",
+            "title": "Keepcrop",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -717,6 +770,22 @@
       "DraftViewpointIn": {
         "description": "A viewpoint in a draft save. The reference photo is set only by its own endpoints.",
         "properties": {
+          "crop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Crop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Left as stored when the body does not carry it"
+          },
+          "keepCrop": {
+            "description": "Left as stored when the body does not carry it",
+            "title": "Keepcrop",
+            "type": "boolean"
+          },
           "name": {
             "maxLength": 120,
             "title": "Name",
@@ -1572,6 +1641,23 @@
           "status"
         ],
         "title": "OverrideOut",
+        "type": "object"
+      },
+      "ProposalRequest": {
+        "properties": {
+          "crop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Crop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Look only inside this part of the photo; left out, the viewpoint's saved crop"
+          }
+        },
+        "title": "ProposalRequest",
         "type": "object"
       },
       "ProposalRunOut": {
@@ -4321,6 +4407,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProposalRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {

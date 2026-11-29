@@ -9,7 +9,15 @@ import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter
-from parking_core.models import ProposalJobMessage, ProposalRun, ProposalStatus, Viewpoint
+from parking_core.models import (
+    CamelModel,
+    Crop,
+    ProposalJobMessage,
+    ProposalRun,
+    ProposalStatus,
+    Viewpoint,
+)
+from pydantic import Field
 
 from ..deps import AdaptersDep, AdminDep, NowDep, error
 from ..proposals_schemas import ProposalRunOut
@@ -26,6 +34,13 @@ RUN_STALE_AFTER = timedelta(minutes=5)
 request may replace it. A worker that later finishes it can no longer write: the run id moved."""
 
 QUEUE_SEND_FAILED = "Could not queue job"
+
+
+class ProposalRequest(CamelModel):
+    crop: Crop | None = Field(
+        default=None,
+        description="Look only inside this part of the photo; left out, the viewpoint's saved crop",
+    )
 
 
 def _viewpoint(adapters: AdaptersDep, lot_id: str, view_id: str) -> Viewpoint:
@@ -66,7 +81,12 @@ def _out(run: ProposalRun, view: Viewpoint) -> ProposalRunOut:
     summary="Find stalls on the viewpoint's reference photo (queues a layout proposer run)",
 )
 def request_proposals(
-    lot_id: str, view_id: str, admin: AdminDep, adapters: AdaptersDep, now: NowDep
+    lot_id: str,
+    view_id: str,
+    admin: AdminDep,
+    adapters: AdaptersDep,
+    now: NowDep,
+    body: ProposalRequest | None = None,
 ) -> ProposalRunOut:
     repo = adapters.repository
     view = _viewpoint(adapters, lot_id, view_id)
@@ -90,6 +110,7 @@ def request_proposals(
         reference_image_key=view.reference_image_key,
         requested_by=admin.email,
         requested_at=now,
+        crop=body.crop if body is not None and body.crop is not None else view.crop,
     )
     repo.put_proposal_run(run)
     try:

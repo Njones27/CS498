@@ -29,7 +29,7 @@ class FailingAligner:
 class FakeProposer:
     model_version = "fake-proposer"
 
-    def propose(self, image: bytes):
+    def propose(self, image: bytes, crop=None):
         return []
 
 
