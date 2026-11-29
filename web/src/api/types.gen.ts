@@ -989,6 +989,11 @@ export interface components {
              * @description Some nonclosed space is past the lot's allowed data age
              */
             isStale: boolean;
+            /**
+             * Lastobservedat
+             * @description Newest observation of any nonclosed space, fresh or not (the photo's capture time); null when no nonclosed space has ever been observed
+             */
+            lastObservedAt?: string | null;
             /** Occupied */
             occupied: number;
             /**

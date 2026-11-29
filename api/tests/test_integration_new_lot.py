@@ -109,6 +109,7 @@ def test_new_lot_appears_for_drivers_once_published(client, admin_headers, north
         "openPercent": None,
         "isStale": False,
         "hasRecentData": False,
+        "lastObservedAt": None,
     }
     detail = client.get(f"/lots/{north}").json()
     assert [s["spaceId"] for s in detail["layout"]["spaces"]] == NORTH_SPACES

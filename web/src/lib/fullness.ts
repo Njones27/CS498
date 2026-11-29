@@ -22,3 +22,13 @@ export function fullnessFor(openPercent: number | null): Fullness {
 export function displayOpenPercent(summary: LotSummary): number | null {
   return summary.hasRecentData && summary.openPercent !== null ? Math.round(summary.openPercent) : null
 }
+
+/**
+ * The whole-number open percent from the lot's last readings when none are recent, or null when
+ * there is recent data (use displayOpenPercent) or the lot has never been observed.
+ * Drone photos are often uploaded hours after they were taken, so their readings arrive old.
+ */
+export function lastReadingPercent(summary: LotSummary): number | null {
+  if (summary.hasRecentData || !summary.lastObservedAt || summary.total <= 0) return null
+  return Math.round((summary.free / summary.total) * 100)
+}
