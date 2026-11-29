@@ -15,7 +15,7 @@ from parking_core import keys
 from parking_core.settings import Settings
 
 from .conftest import NOW, token
-from .test_layout import as_body, get_draft, put
+from .test_layout import as_body, get_draft, publish_ok, put
 
 
 def jpeg(width: int, height: int, orientation: int | None = None, fill: bytes = b"\x00") -> bytes:
@@ -93,15 +93,27 @@ def test_reserve_unknown_lot_or_viewpoint(client, admin_headers):
 
 
 def test_reserve_validation(client, admin_headers, adapters, clock):
-    # Too large (> 15 MB)
+    # A ~30 MB drone photo fits
     r = client.post(
         "/admin/lots/test-lot/views/V1/reference",
-        json={"contentType": "image/jpeg", "sizeBytes": 16 * 1024 * 1024, "sha256": SAMPLE_HASH},
+        json={"contentType": "image/jpeg", "sizeBytes": 30 * 1024 * 1024, "sha256": SAMPLE_HASH},
+        headers=admin_headers,
+    )
+    assert r.status_code == 201, r.text
+
+    # Too large (> 50 MB)
+    r = client.post(
+        "/admin/lots/test-lot/views/V1/reference",
+        json={
+            "contentType": "image/jpeg",
+            "sizeBytes": 50 * 1024 * 1024 + 1,
+            "sha256": SAMPLE_HASH,
+        },
         headers=admin_headers,
     )
     assert r.status_code == 422
     assert r.json()["error"] == "too_large"
-    assert r.json()["message"] == "Photos must be 15 MB or smaller"
+    assert r.json()["message"] == "Photos must be 50 MB or smaller"
 
     # Unsupported content type via settings
     s = Settings(app_env="test", allowed_upload_types=("image/png",), _env_file=None)  # type: ignore[call-arg]
@@ -270,8 +282,60 @@ def test_content_addressing_and_reupload(client, admin_headers, adapters):
     vp2 = adapters.repository.get_viewpoint("test-lot", "V1")
     assert vp2.reference_image_key == key2
     assert key2 != key1
-    # Old object still exists in object store
-    assert adapters.object_store.exists(key1)
+    # Photo 1 was never published, so the photo that replaced it deletes it
+    assert not adapters.object_store.exists(key1)
+    assert adapters.object_store.exists(key2)
+
+
+def _published_key(adapters) -> str:
+    layout = adapters.repository.get_published_layout("test-lot")
+    key = layout.viewpoint("V1").reference_image_key
+    assert key is not None and adapters.object_store.exists(key)
+    return key
+
+
+def test_a_replaced_photo_that_a_published_layout_uses_is_kept(client, admin_headers, adapters):
+    published = _published_key(adapters)
+    sha = _stored(adapters, SAMPLE_BYTES)
+    assert _complete(client, admin_headers, sha).status_code == 200
+    # Lot photos queued with that version align against it, and restoring the version needs it
+    assert adapters.object_store.exists(published)
+
+
+def test_a_photo_from_an_older_published_version_is_kept(client, admin_headers, adapters):
+    older = _published_key(adapters)
+    sha = _stored(adapters, SAMPLE_BYTES)
+    assert _complete(client, admin_headers, sha).status_code == 200
+    publish_ok(client, admin_headers)  # the new version names only the new photo
+    sha2 = _stored(adapters, SAMPLE_BYTES_2)
+    assert _complete(client, admin_headers, sha2).status_code == 200
+    assert adapters.object_store.exists(older)
+    assert adapters.object_store.exists(keys.reference_image_key("test-lot", "V1", sha))
+
+
+def test_a_failed_delete_does_not_fail_the_upload(client, admin_headers, adapters, monkeypatch):
+    sha = _stored(adapters, SAMPLE_BYTES)
+    assert _complete(client, admin_headers, sha).status_code == 200
+
+    def broken(key: str) -> None:
+        raise RuntimeError("S3 is down")
+
+    monkeypatch.setattr(adapters.object_store, "delete", broken)
+    sha2 = _stored(adapters, SAMPLE_BYTES_2)
+    r = _complete(client, admin_headers, sha2)
+    assert r.status_code == 200, r.text
+    key2 = keys.reference_image_key("test-lot", "V1", sha2)
+    assert adapters.repository.get_viewpoint("test-lot", "V1").reference_image_key == key2
+
+
+def test_a_rejected_upload_keeps_the_current_photo(client, admin_headers, adapters):
+    sha = _stored(adapters, SAMPLE_BYTES)
+    assert _complete(client, admin_headers, sha).status_code == 200
+    key = keys.reference_image_key("test-lot", "V1", sha)
+    # The second photo never arrived, so the first one stays in place and in the bucket
+    assert _complete(client, admin_headers, SAMPLE_HASH_2).status_code == 409
+    assert adapters.repository.get_viewpoint("test-lot", "V1").reference_image_key == key
+    assert adapters.object_store.exists(key)
 
 
 def _complete(client, admin_headers, sha256: str, **extra):
@@ -330,7 +394,7 @@ def test_complete_rejects_an_oversize_object_without_reading_it(
     monkeypatch.setattr(adapters.object_store, "get", lambda key: reads.append(key) or b"")
     r = _complete(TestClient(app), admin_headers, sha)
     assert r.status_code == 409
-    assert r.json() == {"error": "too_large", "message": "Photos must be 15 MB or smaller"}
+    assert r.json() == {"error": "too_large", "message": small.too_large_message}
     assert reads == []
     assert adapters.repository.get_viewpoint("test-lot", "V1").image_width == 640  # unchanged
 

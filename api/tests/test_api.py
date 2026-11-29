@@ -259,7 +259,7 @@ def test_expired_original_is_taken_over(client, admin_headers, clock):
     ("kw", "code"),
     [
         ({"captureTime": (NOW + timedelta(minutes=1)).isoformat()}, "future_capture_time"),
-        ({"sizeBytes": 15 * 1024 * 1024 + 1}, "too_large"),
+        ({"sizeBytes": 50 * 1024 * 1024 + 1}, "too_large"),
         ({"viewId": "V9"}, "unknown_viewpoint"),
     ],
 )

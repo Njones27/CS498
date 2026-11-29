@@ -56,10 +56,10 @@ describe('upload validation', () => {
     expect(uploadButton()).toBeDisabled()
   })
 
-  it('rejects files over 15 MB', async () => {
+  it('rejects files over 50 MB', async () => {
     const { user } = await setup()
-    await user.upload(fileInput(), jpeg(15 * 1024 * 1024 + 1))
-    expect(await screen.findByText('Photos must be 15 MB or smaller')).toBeInTheDocument()
+    await user.upload(fileInput(), jpeg(50 * 1024 * 1024 + 1))
+    expect(await screen.findByText('Photos must be 50 MB or smaller')).toBeInTheDocument()
     expect(uploadButton()).toBeDisabled()
   })
 

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { api, errorMessage } from '../api/client'
 import { putFile } from '../lib/putFile'
+import { MAX_UPLOAD_BYTES, TOO_LARGE_MESSAGE } from '../lib/uploadValidation'
 import { sha256Hex } from '../lib/sha256'
 import {
   getSvgPoint,
@@ -517,8 +518,8 @@ export function ReferencePhotoPanel({
       setErrorMsg('Photos must be JPEG or PNG')
       return
     }
-    if (file.size > 15 * 1024 * 1024) {
-      setErrorMsg('Photos must be 15 MB or smaller')
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setErrorMsg(TOO_LARGE_MESSAGE)
       return
     }
 

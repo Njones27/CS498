@@ -305,6 +305,9 @@ class S3ObjectStore:
             ExpiresIn=expires_seconds,
         )
 
+    def delete(self, key: str) -> None:
+        self._client.delete_object(Bucket=self._bucket, Key=key)
+
     def presign_get(self, key: str, expires_seconds: int = 300) -> str:
         return self._signer.generate_presigned_url(
             "get_object", Params={"Bucket": self._bucket, "Key": key}, ExpiresIn=expires_seconds

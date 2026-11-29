@@ -94,6 +94,10 @@ class MemoryObjectStore:
             self._pending[image_id] = key
         return f"{TEST_UPLOAD_PREFIX}{image_id}"
 
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._objects.pop(key, None)
+
     def presign_get(self, key: str, expires_seconds: int = 300) -> str:
         """Served by the test-only route GET /_test/objects/{key} (APP_ENV=test)."""
         return f"{TEST_OBJECT_PREFIX}{quote(key, safe='/')}"
