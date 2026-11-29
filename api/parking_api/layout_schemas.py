@@ -88,8 +88,8 @@ class DraftSpace(CamelModel):
         default_factory=bool,
         exclude_if=lambda v: not v,
         description=(
-            "Mapping editor: the schematic and the photo outlines move independently for this space; "
-            "absent when they are kept in step"
+            "Mapping editor: the schematic and the photo outlines move independently for this "
+            "space; absent when they are kept in step"
         ),
     )
 
