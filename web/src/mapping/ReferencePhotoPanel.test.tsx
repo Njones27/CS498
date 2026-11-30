@@ -1224,6 +1224,7 @@ describe('ReferencePhotoPanel (US-08)', () => {
     it('crops the photo to the lot and saves the crop for future uploads when asked', async () => {
       const { onChange, onSave, user } = renderPanel()
       await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByTestId('crop-rectangle'))
       expect(screen.getByTestId('crop-bar')).toHaveTextContent('Drag a box over the parking lot')
       expect(screen.getByTestId('apply-crop')).toBeDisabled()
 
@@ -1261,6 +1262,7 @@ describe('ReferencePhotoPanel (US-08)', () => {
       expect(JSON.parse(String(init?.body))).toEqual({ crop: { x: 0.1, y: 0.2, w: 0.8, h: 0.6 } })
 
       await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByTestId('crop-rectangle'))
       await user.click(screen.getByRole('button', { name: 'Clear crop' }))
       const v1 = onChange.mock.calls[0][0].viewpoints[0]
       expect(v1.crop).toBeNull()
@@ -1272,6 +1274,92 @@ describe('ReferencePhotoPanel (US-08)', () => {
       const img = screen.getByRole('img', { name: 'Reference for North Corner' })
       expect(img).toHaveAttribute('decoding', 'async')
       expect(img).toHaveAttribute('fetchpriority', 'high')
+    })
+
+    it('Crop offers a rectangle or a custom shape, and closes the menu on a press elsewhere', async () => {
+      const { user } = renderPanel()
+      await user.click(screen.getByTestId('crop-btn'))
+      const menu = screen.getByTestId('crop-menu')
+      expect(menu).toHaveTextContent('Rectangle')
+      expect(menu).toHaveTextContent('Custom')
+      expect(screen.queryByTestId('crop-bar')).not.toBeInTheDocument()
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByTestId('crop-menu')).not.toBeInTheDocument()
+    })
+
+    it('a rectangle crop resizes from its sides and corners', async () => {
+      const { onChange, user } = renderPanel()
+      await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByTestId('crop-rectangle'))
+      const svg = screen.getByTestId('photo-svg')
+      fireEvent.pointerDown(svg, { clientX: 50, clientY: 100, button: 0 })
+      fireEvent.pointerMove(window, { clientX: 450, clientY: 400 })
+      fireEvent.pointerUp(window)
+      // Pull the right side in, then the top-left corner down and right.
+      fireEvent.pointerDown(screen.getByTestId('crop-handle-e'), { clientX: 450, clientY: 250, button: 0 })
+      fireEvent.pointerMove(window, { clientX: 400, clientY: 250 })
+      fireEvent.pointerUp(window)
+      fireEvent.pointerDown(screen.getByTestId('crop-handle-nw'), { clientX: 50, clientY: 100, button: 0 })
+      fireEvent.pointerMove(window, { clientX: 100, clientY: 150 })
+      fireEvent.pointerUp(window)
+      await user.click(screen.getByTestId('apply-crop'))
+      expect(onChange.mock.calls[0][0].viewpoints[0].crop).toEqual({ x: 0.2, y: 0.3, w: 0.6, h: 0.5 })
+    })
+
+    it('a custom crop is clicked corner by corner and closes on its first corner', async () => {
+      const { onChange, user } = renderPanel()
+      await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByTestId('crop-custom'))
+      expect(screen.getByTestId('apply-crop')).toBeDisabled()
+      const svg = screen.getByTestId('photo-svg')
+      fireEvent.click(svg, { clientX: 50, clientY: 100 })
+      fireEvent.click(svg, { clientX: 450, clientY: 100 })
+      fireEvent.click(svg, { clientX: 300, clientY: 250 }) // a misplaced corner, undone
+      await user.keyboard('{Backspace}')
+      fireEvent.click(svg, { clientX: 450, clientY: 400 })
+      fireEvent.click(svg, { clientX: 250, clientY: 450 })
+      fireEvent.click(svg, { clientX: 50, clientY: 400 })
+      expect(screen.getByTestId('crop-clicks')).toBeInTheDocument()
+      expect(screen.getByTestId('crop-bar')).toHaveTextContent('5 corners')
+      fireEvent.click(svg, { clientX: 53, clientY: 102 }) // back on corner 1: the shape closes
+      expect(screen.queryByTestId('crop-clicks')).not.toBeInTheDocument()
+      expect(screen.getByTestId('photo-crop')).toBeInTheDocument()
+
+      // A corner drags to reshape it.
+      fireEvent.pointerDown(screen.getByTestId('crop-corner-3'), { clientX: 250, clientY: 450, button: 0 })
+      fireEvent.pointerMove(window, { clientX: 250, clientY: 475 })
+      fireEvent.pointerUp(window)
+      await user.click(screen.getByTestId('apply-crop'))
+      expect(onChange.mock.calls[0][0].viewpoints[0].crop).toEqual({
+        x: 0.1,
+        y: 0.2,
+        w: 0.8,
+        h: 0.75,
+        polygon: [
+          [0.1, 0.2],
+          [0.9, 0.2],
+          [0.9, 0.8],
+          [0.5, 0.95],
+          [0.1, 0.8],
+        ],
+      })
+    })
+
+    it('a custom crop closes with Enter, and refuses a shape that crosses itself', async () => {
+      const { onChange, user } = renderPanel()
+      await user.click(screen.getByTestId('crop-btn'))
+      await user.click(screen.getByTestId('crop-custom'))
+      const svg = screen.getByTestId('photo-svg')
+      // A bow tie: its sides cross.
+      for (const [x, y] of [[50, 100], [450, 400], [450, 100], [50, 400]]) fireEvent.click(svg, { clientX: x, clientY: y })
+      await user.keyboard('{Enter}')
+      expect(screen.getByRole('alert')).toHaveTextContent('crosses itself')
+      expect(screen.getByTestId('apply-crop')).toBeDisabled()
+      await user.keyboard('{Backspace}{Backspace}{Backspace}')
+      for (const [x, y] of [[450, 100], [450, 400], [50, 400]]) fireEvent.click(svg, { clientX: x, clientY: y })
+      await user.keyboard('{Enter}')
+      await user.click(screen.getByTestId('apply-crop'))
+      expect(onChange.mock.calls[0][0].viewpoints[0].crop.polygon).toHaveLength(4)
     })
   })
 })

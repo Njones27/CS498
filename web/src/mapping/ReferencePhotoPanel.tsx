@@ -10,7 +10,21 @@ import {
   polygonCenter,
   polygonToSvgPoints,
 } from './photo/geom'
-import { cropFromBox, outsideCropPath, withCrop, type Crop } from './crop'
+import {
+  cropCorners,
+  cropFromBox,
+  cropFromPolygon,
+  cropPath,
+  MAX_CROP_POINTS,
+  moveCrop,
+  moveCropCorner,
+  outsideCropPath,
+  resizeCrop,
+  withCrop,
+  type Crop,
+  type CropHandle,
+  type CropShape,
+} from './crop'
 import { placeFromPhoto } from './photoGrid'
 import { ProposalReview } from './ProposalReview'
 import {
@@ -42,6 +56,10 @@ import type {
 const BOX_THRESHOLD_PX = 4
 /** How soon after a box drag's release a click on the photo is taken to be that release's click. */
 const BOX_CLICK_WINDOW_MS = 300
+/** A click this close (screen px) to a custom crop's first corner closes the shape. */
+const CLOSE_CROP_PX = 14
+/** The rectangle crop's resize handles: corners, then the middles of its sides. */
+const CROP_HANDLES: CropHandle[] = ['nw', 'ne', 'se', 'sw', 'n', 'e', 's', 'w']
 /** Smallest box side, as a fraction of the photo, that counts as a space. */
 const MIN_BOX = 0.004
 
@@ -132,6 +150,60 @@ function useTransientNotice(ms: number) {
  * Whether the admin has mapped this lot already: it was published, or it has a space that isn't a
  * new stall Find stalls proposed and nobody has reviewed yet.
  */
+/**
+ * Corners clicked one at a time, numbered in order and joined by a dashed line: a new space's outline, or
+ * a custom crop's shape. A shape that can be closed shows the closing side too, and its first corner rings.
+ */
+function CornerClicks({
+  points,
+  width,
+  height,
+  unitsPerPx,
+  testId,
+  closable = false,
+}: {
+  points: Point[]
+  width: number
+  height: number
+  unitsPerPx: number
+  testId: string
+  closable?: boolean
+}) {
+  const coords = points.map((p) => `${p[0] * width},${p[1] * height}`).join(' ')
+  return (
+    <g className={`ref-clicks${closable ? ' ref-clicks--closable' : ''}`} data-testid={testId}>
+      {closable ? (
+        <polygon points={coords} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeDasharray="4 4" />
+      ) : (
+        <polyline points={coords} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeDasharray="4 4" />
+      )}
+      {points.map((pt, i) => (
+        <g key={i} className={i === 0 && closable ? 'ref-clicks__first' : undefined}>
+          <circle
+            cx={pt[0] * width}
+            cy={pt[1] * height}
+            r={11 * unitsPerPx}
+            fill="var(--accent)"
+            stroke="#ffffff"
+            strokeWidth={2}
+          />
+          <text
+            x={pt[0] * width}
+            y={pt[1] * height}
+            fill="#ffffff"
+            fontSize={11 * unitsPerPx}
+            fontWeight="bold"
+            textAnchor="middle"
+            dominantBaseline="central"
+          >
+            {i + 1}
+          </text>
+        </g>
+      ))}
+    </g>
+  )
+}
+
 function isMapped(draft: DraftLayout): boolean {
   if (draft.basedOnVersion !== null) return true
   const unreviewed = (id: string) =>
@@ -195,16 +267,42 @@ export function ReferencePhotoPanel({
     setPhotoState('loading')
   }
 
-  // Cropping the photo to the lot: the box drawn so far, and "save crop for future uploads?".
+  // Cropping the photo to the lot: the crop drawn so far, and "save crop for future uploads?". Crop opens a
+  // menu of shapes: a rectangle dragged out and resized, or a custom shape clicked corner by corner the way a
+  // new space is (`cropPoints` are its corners until it is closed into `cropBox`).
+  const [cropMenu, setCropMenu] = useState(false)
+  const cropMenuRef = useRef<HTMLSpanElement>(null)
   const [cropping, setCropping] = useState(false)
+  const [cropShape, setCropShape] = useState<CropShape>('rectangle')
   const [cropBox, setCropBox] = useState<Crop | null>(null)
+  const [cropPoints, setCropPoints] = useState<Point[]>([])
   const [keepCropDraft, setKeepCropDraft] = useState(false)
+  // Enter closes the custom shape from the key handler, with the newest corners (set after each render).
+  const closeCropRef = useRef<(pts: Point[]) => void>(() => {})
   // Switching viewpoint ends cropping: a crop frames one camera position.
   const [cropView, setCropView] = useState(currentViewId)
   if (cropView !== currentViewId) {
     setCropView(currentViewId)
     setCropping(false)
+    setCropMenu(false)
+    setCropPoints([])
   }
+  // The shape menu closes on a press anywhere else, or Esc.
+  useEffect(() => {
+    if (!cropMenu) return
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target instanceof Node) || !cropMenuRef.current?.contains(e.target)) setCropMenu(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCropMenu(false)
+    }
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [cropMenu])
 
   // Explicit drawing mode state: true when user is placing corners
   const [isDrawing, setIsDrawing] = useState(false)
@@ -286,6 +384,23 @@ export function ReferencePhotoPanel({
   // - Backspace / Delete / Ctrl+Z: undo last placed point (solves misclicking!)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // While cropping, keys work on the crop: a custom shape's corners as on a new space's, Enter closes
+      // the shape, and Esc with no corners placed stops cropping.
+      if (cropping) {
+        const undo = e.key === 'Backspace' || e.key === 'Delete' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z')
+        if (cropPoints.length > 0 && (e.key === 'Escape' || e.key === 'Enter' || undo)) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (e.key === 'Escape') setCropPoints([])
+          else if (e.key === 'Enter') closeCropRef.current(cropPoints)
+          else setCropPoints((prev) => prev.slice(0, -1))
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          setCropping(false)
+        }
+        return
+      }
       if (clicks.length > 0) {
         if (e.key === 'Escape') {
           e.preventDefault()
@@ -317,7 +432,7 @@ export function ReferencePhotoPanel({
     // corner and a draft edit.
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [clicks.length, isDrawing, selectedOutline, selectedSpaceId, onSelectSpace, selectedSpaceIds, onSelectSpaces])
+  }, [clicks.length, isDrawing, selectedOutline, selectedSpaceId, onSelectSpace, selectedSpaceIds, onSelectSpaces, cropping, cropPoints])
 
   // Zoom into the photo: the stage holding the photo and its outlines is scaled by k and shifted by
   // (tx, ty) screen pixels inside the frame. Ctrl/Cmd + scroll zooms at the pointer; scrolling or a
@@ -639,7 +754,12 @@ export function ReferencePhotoPanel({
   })
 
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (cropping) return
+    if (cropping) {
+      if (cropShape === 'custom' && svgRef.current) {
+        addCropPoint(getSvgPoint(svgRef.current, e.clientX, e.clientY, svgWidth, svgHeight))
+      }
+      return
+    }
     if (performance.now() - boxReleasedAt.current < BOX_CLICK_WINDOW_MS) {
       boxReleasedAt.current = -Infinity
       return
@@ -686,9 +806,78 @@ export function ReferencePhotoPanel({
     stopBox.current = stop
   }
 
-  const startCropping = () => {
+  /**
+   * A custom crop's next corner. Clicking the first corner again (with 3 or more placed) closes the shape.
+   * While a closed shape is shown, clicks do nothing: its corners are dragged, or Redraw starts again.
+   */
+  const addCropPoint = (pt: Point) => {
+    if (cropBox) return
+    if (cropPoints.length >= 3) {
+      const [fx, fy] = cropPoints[0]
+      if (Math.hypot((pt[0] - fx) * svgWidth, (pt[1] - fy) * svgHeight) / unitsPerPx <= CLOSE_CROP_PX) {
+        closeCropShape(cropPoints)
+        return
+      }
+    }
+    if (cropPoints.length >= MAX_CROP_POINTS) return
+    setDrawError(null)
+    setCropPoints([...cropPoints, pt])
+  }
+
+  /** Close the custom crop's corners into a shape, or say why they make none. */
+  const closeCropShape = (pts: Point[]) => {
+    if (pts.length < 3) {
+      setDrawError('A crop needs at least 3 corners. Click round the parking lot.')
+      return
+    }
+    const next = cropFromPolygon(pts)
+    if (!next) {
+      setDrawError('That shape crosses itself or is too small to crop to. Undo a corner and click a different one.')
+      return
+    }
+    setDrawError(null)
+    setCropBox(next)
+    setCropPoints([])
+  }
+  useEffect(() => {
+    closeCropRef.current = closeCropShape
+  })
+
+  /** Drag a crop handle (a rectangle's side or corner, a custom shape's corner, or the crop itself). */
+  const startCropEdit = (e: React.PointerEvent, edit: (from: Crop, start: Point, at: Point) => Crop) => {
+    const svg = svgRef.current
+    if (e.button !== 0 || !svg || !cropBox) return
+    e.stopPropagation()
+    e.preventDefault()
+    stopBox.current?.()
+    const from = cropBox
+    const start = getSvgPoint(svg, e.clientX, e.clientY, svgWidth, svgHeight)
+    const onMove = (ev: PointerEvent) => {
+      setCropBox(edit(from, start, getSvgPoint(svg, ev.clientX, ev.clientY, svgWidth, svgHeight)))
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+      stopBox.current = null
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    stopBox.current = stop
+  }
+
+  /** Start cropping with the shape picked from the Crop menu, from the saved crop when it has that shape. */
+  const startCropping = (shape: CropShape) => {
     if (!currentViewpoint) return
-    setCropBox(currentViewpoint.crop ?? null)
+    const saved = currentViewpoint.crop ?? null
+    setCropMenu(false)
+    setCropShape(shape)
+    setCropPoints([])
+    setDrawError(null)
+    // A rectangle starts from the saved crop's box (a custom shape's too); a custom shape from a saved one.
+    if (shape === 'rectangle') setCropBox(saved ? { x: saved.x, y: saved.y, w: saved.w, h: saved.h } : null)
+    else setCropBox(saved?.polygon ? saved : null)
     setKeepCropDraft(currentViewpoint.keepCrop ?? false)
     setClicks([])
     setIsDrawing(false)
@@ -696,11 +885,17 @@ export function ReferencePhotoPanel({
     setCropping(true)
   }
 
+  const stopCropping = () => {
+    setCropping(false)
+    setCropPoints([])
+    setDrawError(null)
+  }
+
   /** Store the crop (or none) on this viewpoint and save, so Find stalls on the server sees it too. */
   const commitCrop = (crop: Crop | null) => {
     if (!currentViewpoint) return
     onChange(withCrop(draft, currentViewpoint.viewId, crop, keepCropDraft))
-    setCropping(false)
+    stopCropping()
     setStatusNotice(
       crop === null
         ? `Crop cleared. Find stalls looks at the whole photo in ${currentViewpoint.viewId}.`
@@ -720,7 +915,8 @@ export function ReferencePhotoPanel({
     const { clientX: x0, clientY: y0 } = e
     const start = getSvgPoint(svg, x0, y0, svgWidth, svgHeight)
     if (cropping) {
-      startCropDrag(svg, start)
+      // A rectangle is dragged out; a custom shape's corners are clicked (handleSvgClick).
+      if (cropShape === 'rectangle') startCropDrag(svg, start)
       return
     }
     let moved = false
@@ -968,7 +1164,8 @@ export function ReferencePhotoPanel({
     activeSpaces.find((s) => s.spaceId !== selectedSpaceId && !currentViewpoint?.outlines[s.spaceId]) ?? null
 
   // When user is actively placing points or in drawing mode, existing polygons MUST NOT intercept clicks!
-  const isActivelyDrawing = isDrawing || clicks.length > 0
+  // Cropping too: a click on the photo then places a crop corner, never selects a space.
+  const isActivelyDrawing = isDrawing || clicks.length > 0 || cropping
 
   const notices = (
     <>
@@ -1189,17 +1386,59 @@ export function ReferencePhotoPanel({
                 </button>
               )}
               {currentViewpoint.referenceImage && (
-                <button
-                  type="button"
-                  className={`button button--ghost button--sm${cropping ? ' is-active' : ''}`}
-                  onClick={() => (cropping ? setCropping(false) : startCropping())}
-                  disabled={isUploading}
-                  aria-pressed={cropping}
-                  title="Crop the photo to the lot, so Find stalls skips roofs, roads and fields around it"
-                  data-testid="crop-btn"
-                >
-                  {currentViewpoint.crop ? 'Edit crop' : 'Crop'}
-                </button>
+                <span className="ref-crop-menu-anchor" ref={cropMenuRef}>
+                  <button
+                    type="button"
+                    className={`button button--ghost button--sm${cropping || cropMenu ? ' is-active' : ''}`}
+                    onClick={() => (cropping ? stopCropping() : setCropMenu((open) => !open))}
+                    disabled={isUploading}
+                    aria-haspopup="menu"
+                    aria-expanded={cropMenu}
+                    title="Crop the photo to the lot, so Find stalls skips roofs, roads and fields around it"
+                    data-testid="crop-btn"
+                  >
+                    {currentViewpoint.crop ? 'Edit crop' : 'Crop'}
+                  </button>
+                  {cropMenu && (
+                    <span className="ref-crop-menu" role="menu" aria-label="Crop shape" data-testid="crop-menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ref-crop-menu__item"
+                        onClick={() => startCropping('rectangle')}
+                        data-testid="crop-rectangle"
+                      >
+                        <svg className="ref-crop-menu__icon" viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" strokeDasharray="3 2.4" />
+                        </svg>
+                        <span className="ref-crop-menu__text">
+                          <span className="ref-crop-menu__label">Rectangle</span>
+                          <span className="ref-crop-menu__hint">Drag a box, then resize it</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ref-crop-menu__item"
+                        onClick={() => startCropping('custom')}
+                        data-testid="crop-custom"
+                      >
+                        <svg className="ref-crop-menu__icon" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M5 7.5 12.5 4 20 9.5 17 19.5 6.5 17.5Z" />
+                          <circle cx="5" cy="7.5" r="1.6" />
+                          <circle cx="12.5" cy="4" r="1.6" />
+                          <circle cx="20" cy="9.5" r="1.6" />
+                          <circle cx="17" cy="19.5" r="1.6" />
+                          <circle cx="6.5" cy="17.5" r="1.6" />
+                        </svg>
+                        <span className="ref-crop-menu__text">
+                          <span className="ref-crop-menu__label">Custom</span>
+                          <span className="ref-crop-menu__hint">Click round the lot, corner by corner</span>
+                        </span>
+                      </button>
+                    </span>
+                  )}
+                </span>
               )}
               {currentViewpoint.referenceImage && (
                 <button
@@ -1220,7 +1459,17 @@ export function ReferencePhotoPanel({
 
       {cropping && currentViewpoint?.referenceImage && (
         <div className="notice ref-crop-bar" role="group" aria-label="Crop the reference photo" data-testid="crop-bar">
-          <span>Drag a box over the parking lot. Find stalls looks only inside it.</span>
+          <span data-testid="crop-prompt">
+            {cropShape === 'rectangle'
+              ? cropBox
+                ? 'Drag the sides or corners to resize the crop, or drag it to move it. Find stalls looks only inside it.'
+                : 'Drag a box over the parking lot. Find stalls looks only inside it.'
+              : cropBox
+                ? 'Drag a corner to reshape the crop, or drag it to move it. Find stalls looks only inside it.'
+                : cropPoints.length < 3
+                  ? `Click round the parking lot to place the crop's corners (${cropPoints.length} placed).`
+                  : `Click corner 1 or press Enter to close the shape (${cropPoints.length} corners). Backspace undoes a corner.`}
+          </span>
           <label className="checkbox">
             <input
               type="checkbox"
@@ -1231,6 +1480,32 @@ export function ReferencePhotoPanel({
             Save crop for future uploads?
           </label>
           <span className="ref-crop-bar__actions">
+            {cropShape === 'custom' && cropPoints.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={() => setCropPoints((prev) => prev.slice(0, -1))}
+                  aria-label="Undo crop corner"
+                >
+                  ↶ Undo corner
+                </button>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={() => closeCropShape(cropPoints)}
+                  disabled={cropPoints.length < 3}
+                  data-testid="close-crop-shape"
+                >
+                  Close shape
+                </button>
+              </>
+            )}
+            {cropShape === 'custom' && cropBox && (
+              <button type="button" className="button button--ghost button--sm" onClick={() => setCropBox(null)} data-testid="redraw-crop">
+                Redraw
+              </button>
+            )}
             <button
               type="button"
               className="button button--primary button--sm"
@@ -1245,7 +1520,7 @@ export function ReferencePhotoPanel({
                 Clear crop
               </button>
             )}
-            <button type="button" className="button button--ghost button--sm" onClick={() => setCropping(false)}>
+            <button type="button" className="button button--ghost button--sm" onClick={stopCropping}>
               Cancel
             </button>
           </span>
@@ -1489,12 +1764,9 @@ export function ReferencePhotoPanel({
                     d={outsideCropPath(shownCrop, svgWidth, svgHeight)}
                     fillRule="evenodd"
                   />
-                  <rect
+                  <polygon
                     className="ref-crop__edge"
-                    x={shownCrop.x * svgWidth}
-                    y={shownCrop.y * svgHeight}
-                    width={shownCrop.w * svgWidth}
-                    height={shownCrop.h * svgHeight}
+                    points={cropCorners(shownCrop).map(([x, y]) => `${x * svgWidth},${y * svgHeight}`).join(' ')}
                     vectorEffect="non-scaling-stroke"
                   />
                 </g>
@@ -1563,37 +1835,65 @@ export function ReferencePhotoPanel({
 
               {/* Partial clicks during outline creation with sequence numbering badges */}
               {clicks.length > 0 && (
-                <g className="ref-clicks" data-testid="partial-clicks">
-                  <polyline
-                    points={clicks.map((p) => `${p[0] * svgWidth},${p[1] * svgHeight}`).join(' ')}
-                    fill="none"
-                    stroke="var(--accent)"
-                    strokeWidth={2.5}
-                    strokeDasharray="4 4"
+                <CornerClicks points={clicks} width={svgWidth} height={svgHeight} unitsPerPx={unitsPerPx} testId="partial-clicks" />
+              )}
+
+              {/* A custom crop's corners so far, clicked the same way as a new space's */}
+              {cropping && cropPoints.length > 0 && (
+                <CornerClicks
+                  points={cropPoints}
+                  width={svgWidth}
+                  height={svgHeight}
+                  unitsPerPx={unitsPerPx}
+                  testId="crop-clicks"
+                  closable={cropPoints.length >= 3}
+                />
+              )}
+
+              {/* Handles for the crop being edited: a rectangle's corners and sides resize it, a custom
+                  shape's corners reshape it, and either moves when dragged by its inside. */}
+              {cropping && cropBox && cropPoints.length === 0 && (
+                <g className="ref-handles ref-crop-handles" data-testid="crop-handles">
+                  <path
+                    className="ref-crop-handles__body"
+                    d={cropPath(cropBox, svgWidth, svgHeight)}
+                    onPointerDown={(e) => startCropEdit(e, (from, start, at) => moveCrop(from, [at[0] - start[0], at[1] - start[1]]))}
+                    onClick={(e) => e.stopPropagation()}
                   />
-                  {clicks.map((pt, i) => (
-                    <g key={i}>
-                      <circle
-                        cx={pt[0] * svgWidth}
-                        cy={pt[1] * svgHeight}
-                        r={11 * unitsPerPx}
-                        fill="var(--accent)"
-                        stroke="#ffffff"
-                        strokeWidth={2}
-                      />
-                      <text
-                        x={pt[0] * svgWidth}
-                        y={pt[1] * svgHeight}
-                        fill="#ffffff"
-                        fontSize={11 * unitsPerPx}
-                        fontWeight="bold"
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                      >
-                        {i + 1}
-                      </text>
-                    </g>
-                  ))}
+                  {cropShape === 'rectangle'
+                    ? CROP_HANDLES.map((h) => {
+                        const x = h.includes('w') ? cropBox.x : h.includes('e') ? cropBox.x + cropBox.w : cropBox.x + cropBox.w / 2
+                        const y = h.includes('n') ? cropBox.y : h.includes('s') ? cropBox.y + cropBox.h : cropBox.y + cropBox.h / 2
+                        const side = 9 * unitsPerPx
+                        return (
+                          <g
+                            key={h}
+                            className={`ref-handle ref-crop-handle--${h}`}
+                            data-testid={`crop-handle-${h}`}
+                            onPointerDown={(e) => startCropEdit(e, (from, _start, at) => resizeCrop(from, h, at))}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <circle className="ref-handle__hit" cx={x * svgWidth} cy={y * svgHeight} r={14 * unitsPerPx} />
+                            {h.length === 2 ? (
+                              <circle cx={x * svgWidth} cy={y * svgHeight} r={6 * unitsPerPx} />
+                            ) : (
+                              <rect x={x * svgWidth - side / 2} y={y * svgHeight - side / 2} width={side} height={side} rx={side * 0.2} />
+                            )}
+                          </g>
+                        )
+                      })
+                    : cropCorners(cropBox).map(([x, y], idx) => (
+                        <g
+                          key={idx}
+                          className="ref-handle"
+                          data-testid={`crop-corner-${idx}`}
+                          onPointerDown={(e) => startCropEdit(e, (from, _start, at) => moveCropCorner(from, idx, at))}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <circle className="ref-handle__hit" cx={x * svgWidth} cy={y * svgHeight} r={14 * unitsPerPx} />
+                          <circle cx={x * svgWidth} cy={y * svgHeight} r={6 * unitsPerPx} />
+                        </g>
+                      ))}
                 </g>
               )}
             </svg>

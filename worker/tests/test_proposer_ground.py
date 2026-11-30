@@ -8,7 +8,7 @@ import numpy as np
 from parking_core.models import Crop, ProposedStall, Rect
 from parking_core.settings import Settings
 from parking_worker.proposer import build_proposer
-from parking_worker.proposer.crop import crop_box, uncrop
+from parking_worker.proposer.crop import crop_box, inside_shape, mask_outside, uncrop
 from parking_worker.proposer.ground import GroundFrame, ground_frame
 from parking_worker.proposer.lines import paint_mask, segments, stroke_width
 from parking_worker.proposer.tiles import detect_tiled, tile_grid
@@ -130,6 +130,61 @@ def test_a_crop_keeps_out_what_is_not_the_lot():
     stalls = proposer().propose(jpeg(photo), crop=crop)
     assert matched(truth, stalls) == len(truth)
     assert all(y >= 0.25 - 1e-6 for s in stalls for _, y in s.polygon)
+
+
+def shape_crop(points: list[tuple[float, float]]) -> Crop:
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return Crop(x=min(xs), y=min(ys), w=max(xs) - min(xs), h=max(ys) - min(ys), polygon=points)
+
+
+def test_a_custom_crop_keeps_out_what_lies_outside_its_shape():
+    photo, truth = oblique_lot()
+    # Stripes inside the shape's bounding box but outside the shape (a roof by the lot).
+    for x in range(20, 180, 22):
+        cv2.line(photo, (x, 700), (x + 30, 880), (240, 240, 240), 4)
+    # A shape round the lot that cuts the roof's corner off.
+    crop = shape_crop([(0.0, 0.25), (0.99, 0.25), (0.99, 0.99), (0.8, 0.99), (0.0, 0.66)])
+    stalls = proposer().propose(jpeg(photo), crop=crop)
+    assert matched(truth, stalls) == len(truth)
+    assert len(stalls) == len(truth)
+
+
+def test_mask_outside_paints_over_what_lies_outside_the_shape():
+    bgr = np.full((100, 100, 3), 90, np.uint8)
+    cv2.line(bgr, (90, 0), (90, 99), (250, 250, 250), 3)
+    crop = shape_crop([(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)])
+    out = mask_outside(bgr, crop, (0, 0, 100, 100), 100, 100)
+    assert out[50, 90].tolist() == [90, 90, 90]  # the stripe outside is gone
+    assert bgr[50, 90].tolist() == [250, 250, 250]  # and the photo itself is untouched
+    rect = Crop(x=0.0, y=0.0, w=0.5, h=1.0)
+    assert mask_outside(bgr, rect, (0, 0, 50, 100), 100, 100) is bgr
+
+
+def test_inside_shape_drops_stalls_whose_middle_is_outside_the_shape():
+    def stall(x: float, y: float) -> ProposedStall:
+        return ProposedStall(
+            polygon=[(x, y), (x + 0.1, y), (x + 0.1, y + 0.1), (x, y + 0.1)],
+            evidence=0.9,
+            row=0,
+            col=0,
+            map_rect=Rect(x=0, y=0, w=1, h=1),
+        )
+
+    # A triangle over the photo's top-left half.
+    crop = shape_crop([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])
+    keep, drop = stall(0.1, 0.1), stall(0.7, 0.7)
+    assert inside_shape([keep, drop], crop) == [keep]
+    assert inside_shape([keep, drop], Crop(x=0, y=0, w=1, h=1)) == [keep, drop]
+
+
+def test_a_custom_crop_box_must_be_its_shapes_bounding_box():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Crop(x=0.0, y=0.0, w=1.0, h=1.0, polygon=[(0.2, 0.2), (0.6, 0.2), (0.4, 0.6)])
+    with pytest.raises(ValidationError):
+        Crop(x=0.2, y=0.2, w=0.4, h=0.4, polygon=[(0.2, 0.2), (0.6, 0.2)])
 
 
 def test_crop_box_ignores_a_tiny_crop():
