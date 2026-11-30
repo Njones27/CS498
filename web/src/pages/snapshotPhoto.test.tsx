@@ -221,6 +221,31 @@ describe('snapshot photo page', () => {
     fireEvent.error(await screen.findByRole('img', { name: /Uploaded photo/ }))
     expect(await screen.findByText('Photo not available')).toBeInTheDocument()
   })
+
+  it('sizes the overlay from API original dimensions when photoUrl is a smaller display copy', async () => {
+    mockFetch({
+      [API]: {
+        body: {
+          ...complete,
+          photoUrl: '/api/_test/objects/raw/drone-lot/V1/img-1.display.webp',
+          width: 4000,
+          height: 3000,
+        },
+      },
+    })
+    renderApp(URL, ADMIN)
+    await screen.findByRole('heading', { name: /Photo: drone-lot/ })
+    const img = loadPhoto(2048, 1536)
+    expect(img).toHaveAttribute('loading', 'lazy')
+    expect(img).toHaveAttribute('decoding', 'async')
+
+    const overlay = screen.getByTestId('photo-overlay')
+    expect(overlay).toHaveAttribute('viewBox', '0 0 4000 3000')
+    expect(screen.getByTestId('outline-B-17').querySelector('polygon')).toHaveAttribute(
+      'points',
+      '400,300 800,300 800,900 400,900',
+    )
+  })
 })
 
 describe('carCount', () => {

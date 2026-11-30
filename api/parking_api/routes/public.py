@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter
 from parking_core.errors import NotPublishedError
@@ -48,7 +49,7 @@ def find_published(
     if lot is None or lot.current_layout_version is None:
         return None
     try:
-        layout = repo.get_published_layout(lot_id)
+        layout = repo.get_published_layout(lot_id, version=lot.current_layout_version)
     except NotPublishedError:
         return None
     except ValidationError:
@@ -74,33 +75,40 @@ def health() -> HealthResponse:
 @router.get("/lots", response_model=list[LotListItem], summary="List published lots")
 def list_lots(adapters: AdaptersDep, now: NowDep) -> list[LotListItem]:
     repo = adapters.repository
-    items = []
-    for candidate in sorted(repo.list_lots(), key=lambda lot: lot.name.lower()):
-        if candidate.current_layout_version is None:
-            continue
+    candidates = [
+        candidate
+        for candidate in sorted(repo.list_lots(), key=lambda lot: lot.name.lower())
+        if candidate.current_layout_version is not None
+    ]
+
+    def _build_item(candidate: Lot) -> LotListItem | None:
         found = find_published(repo, candidate.lot_id, lot=candidate)
         if found is None:
-            continue
+            return None
         lot, layout = found
+        state = repo.get_lot_state(lot.lot_id)
         summary = lot_summary(
             lot,
             layout,
-            repo.get_statuses(lot.lot_id),
-            repo.list_closures(lot.lot_id),
+            state.statuses,
+            state.closures,
             now,
-            repo.list_overrides(lot.lot_id),
+            state.overrides,
         )
-        items.append(
-            LotListItem(
-                lot_id=lot.lot_id,
-                name=lot.name,
-                location=lot.location,
-                stale_after_minutes=lot.stale_after_minutes,
-                layout_version=layout.version,
-                summary=LotSummary.model_validate(summary),
-            )
+        return LotListItem(
+            lot_id=lot.lot_id,
+            name=lot.name,
+            location=lot.location,
+            stale_after_minutes=lot.stale_after_minutes,
+            layout_version=layout.version,
+            summary=LotSummary.model_validate(summary),
         )
-    return items
+
+    if len(candidates) <= 1:
+        return [item for c in candidates if (item := _build_item(c)) is not None]
+    with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+        built = list(pool.map(_build_item, candidates))
+    return [item for item in built if item is not None]
 
 
 @router.get(
@@ -150,13 +158,14 @@ def get_lot(lot_id: str, adapters: AdaptersDep) -> LotDetail:
 def get_status(lot_id: str, adapters: AdaptersDep, now: NowDep) -> LotStatusOut:
     repo = adapters.repository
     lot, layout = require_published(repo, lot_id)
+    state = repo.get_lot_state(lot_id)
     out = build_status(
         lot,
         layout,
-        repo.get_statuses(lot_id),
-        repo.list_closures(lot_id),
+        state.statuses,
+        state.closures,
         repo.list_snapshots(lot_id, limit=RECENT_SNAPSHOTS),
         now,
-        repo.list_overrides(lot_id),
+        state.overrides,
     )
     return LotStatusOut.model_validate(out)

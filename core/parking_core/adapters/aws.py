@@ -12,6 +12,8 @@ condition expressions and GSI1 sort order match chronological order.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,7 +21,7 @@ from enum import Enum
 from typing import Any
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 from botocore.exceptions import ClientError, ParamValidationError
 from pydantic import BaseModel
@@ -37,6 +39,7 @@ from ..models import (
     JobStatus,
     LayoutVersion,
     Lot,
+    LotState,
     Message,
     ObjectInfo,
     ParkingSpace,
@@ -271,9 +274,33 @@ class S3ObjectStore:
             if settings.s3_public_endpoint_url
             else self._client
         )
+        # Botocore's generate_presigned_url / SigV4Auth.add_auth hardcodes
+        # botocore.auth.get_current_datetime() with no signing-time argument, and Lambda IAM
+        # credentials also carry rotating STS session tokens. Caching signed GET URLs in memory
+        # for up to half their TTL gives every request in that window the identical URL so the
+        # browser cache hits, using only public botocore APIs.
+        self._presign_lock = threading.Lock()
+        self._presign_cache: dict[tuple[str, int, str | None], tuple[str, float]] = {}
 
-    def put(self, key: str, data: bytes, content_type: str) -> None:
-        self._client.put_object(Bucket=self._bucket, Key=key, Body=data, ContentType=content_type)
+    def _invalidate_presign(self, key: str) -> None:
+        with self._presign_lock:
+            stale = [cache_key for cache_key in self._presign_cache if cache_key[0] == key]
+            for cache_key in stale:
+                del self._presign_cache[cache_key]
+
+    def put(
+        self, key: str, data: bytes, content_type: str, cache_control: str | None = None
+    ) -> None:
+        self._invalidate_presign(key)
+        kwargs: dict[str, Any] = {
+            "Bucket": self._bucket,
+            "Key": key,
+            "Body": data,
+            "ContentType": content_type,
+        }
+        if cache_control is not None:
+            kwargs["CacheControl"] = cache_control
+        self._client.put_object(**kwargs)
 
     def get(self, key: str) -> bytes:
         try:
@@ -298,20 +325,54 @@ class S3ObjectStore:
             content_type=resp.get("ContentType", "binary/octet-stream"),
         )
 
-    def presign_put(self, key: str, content_type: str, expires_seconds: int = 300) -> str:
+    def presign_put(
+        self,
+        key: str,
+        content_type: str,
+        expires_seconds: int = 300,
+        cache_control: str | None = None,
+    ) -> str:
+        params: dict[str, Any] = {
+            "Bucket": self._bucket,
+            "Key": key,
+            "ContentType": content_type,
+        }
+        if cache_control is not None:
+            params["CacheControl"] = cache_control
         return self._signer.generate_presigned_url(
             "put_object",
-            Params={"Bucket": self._bucket, "Key": key, "ContentType": content_type},
+            Params=params,
             ExpiresIn=expires_seconds,
         )
 
     def delete(self, key: str) -> None:
+        self._invalidate_presign(key)
         self._client.delete_object(Bucket=self._bucket, Key=key)
 
-    def presign_get(self, key: str, expires_seconds: int = 300) -> str:
-        return self._signer.generate_presigned_url(
-            "get_object", Params={"Bucket": self._bucket, "Key": key}, ExpiresIn=expires_seconds
+    def presign_get(
+        self, key: str, expires_seconds: int = 3600, cache_control: str | None = None
+    ) -> str:
+        cache_key = (key, expires_seconds, cache_control)
+        now = time.monotonic()
+        with self._presign_lock:
+            cached = self._presign_cache.get(cache_key)
+            if cached is not None and now < cached[1]:
+                return cached[0]
+        params: dict[str, Any] = {"Bucket": self._bucket, "Key": key}
+        if cache_control is not None:
+            params["ResponseCacheControl"] = cache_control
+        url = self._signer.generate_presigned_url(
+            "get_object", Params=params, ExpiresIn=expires_seconds
         )
+        # Keep cached for half the signed TTL (capped at 30 min) so returned URLs still have plenty
+        # of lifetime remaining.
+        ttl = min(expires_seconds / 2, 1800.0)
+        if ttl > 0:
+            with self._presign_lock:
+                if len(self._presign_cache) >= 1024:
+                    self._presign_cache.clear()
+                self._presign_cache[cache_key] = (url, now + ttl)
+        return url
 
 
 # --- SQS ---------------------------------------------------------------------
@@ -381,6 +442,7 @@ class DynamoRepository:
         self._table = self._resource.Table(settings.table_name)
         self._table_name = settings.table_name
         self._store = object_store
+        self._layout_lock = threading.Lock()
         self._layout_cache: dict[tuple[str, int], PublishedLayout] = {}
 
     # helpers
@@ -496,18 +558,23 @@ class DynamoRepository:
                 raise LookupError(f"Cannot publish a layout for unknown lot {lot_id!r}") from exc
             raise
 
-    def get_published_layout(self, lot_id: str) -> PublishedLayout | None:
+    def get_published_layout(
+        self, lot_id: str, version: int | None = None
+    ) -> PublishedLayout | None:
         # Note: Returned PublishedLayout instances are cached in-memory and shared across
         # callers in this process. Callers must never mutate them or their child objects in place
         # (use model_copy or copy instead).
-        lot = self.get_lot(lot_id)
-        if lot is None or lot.current_layout_version is None:
-            return None
-        cache_key = (lot_id, lot.current_layout_version)
-        cached = self._layout_cache.get(cache_key)
+        if version is None:
+            lot = self.get_lot(lot_id)
+            if lot is None or lot.current_layout_version is None:
+                return None
+            version = lot.current_layout_version
+        cache_key = (lot_id, version)
+        with self._layout_lock:
+            cached = self._layout_cache.get(cache_key)
         if cached is not None:
             return cached
-        key = k.layout_snapshot_key(lot_id, lot.current_layout_version)
+        key = k.layout_snapshot_key(lot_id, version)
         if self._store is None:
             raise NotPublishedError("no object store configured for layout snapshots")
         try:
@@ -515,9 +582,10 @@ class DynamoRepository:
         except KeyError as exc:
             raise NotPublishedError(f"layout snapshot missing: {key}") from exc
         loaded = PublishedLayout.model_validate_json(raw)
-        if len(self._layout_cache) >= LAYOUT_CACHE_SIZE:
-            self._layout_cache.clear()
-        self._layout_cache[cache_key] = loaded
+        with self._layout_lock:
+            if len(self._layout_cache) >= LAYOUT_CACHE_SIZE:
+                self._layout_cache.clear()
+            self._layout_cache[cache_key] = loaded
         return loaded
 
     # Snapshots and jobs
@@ -669,6 +737,37 @@ class DynamoRepository:
 
     def list_closures(self, lot_id: str) -> list[Closure]:
         return [item_to_model(i, Closure) for i in self._query_prefix(k.lot_pk(lot_id), "CLOSURE#")]
+
+    def get_lot_state(self, lot_id: str) -> LotState:
+        """Read statuses, closures and overrides for ``lot_id`` in one partition query."""
+        items: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": Key(k.PK).eq(k.lot_pk(lot_id)),
+            "FilterExpression": (
+                Attr(k.SK).begins_with("STATUS#")
+                | Attr(k.SK).begins_with("CLOSURE#")
+                | Attr(k.SK).begins_with("OVERRIDE#")
+            ),
+            "ConsistentRead": True,
+        }
+        while True:
+            resp = self._table.query(**kwargs)
+            items.extend(resp.get("Items", []))
+            if "LastEvaluatedKey" not in resp:
+                break
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        statuses: list[SpaceStatus] = []
+        closures: list[Closure] = []
+        overrides: list[StateOverride] = []
+        for item in items:
+            sk = item.get(k.SK, "")
+            if sk.startswith("STATUS#"):
+                statuses.append(item_to_model(item, SpaceStatus))
+            elif sk.startswith("CLOSURE#"):
+                closures.append(item_to_model(item, Closure))
+            elif sk.startswith("OVERRIDE#"):
+                overrides.append(item_to_model(item, StateOverride))
+        return LotState(statuses=statuses, closures=closures, overrides=overrides)
 
     # Draft layout
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None:

@@ -1,5 +1,14 @@
 import { lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import {
+  loadLotMappingPage,
+  loadNewLotPage,
+  loadOverridesPage,
+  loadSnapshotPhotoPage,
+  loadSnapshotsPage,
+  loadUploadPage,
+  loadVersionsPage,
+} from './admin/adminRoutes'
 import { AuthProvider } from './auth/AuthContext'
 import { RequireAdmin } from './auth/RequireAdmin'
 import { AppShell } from './components/AppShell'
@@ -9,15 +18,15 @@ import { LotListPage } from './pages/LotListPage'
 import { LotMapPage } from './pages/LotMapPage'
 import { SignInPage } from './pages/SignInPage'
 
-const LotMappingPage = lazy(() => import('./mapping/LotMappingPage').then((m) => ({ default: m.LotMappingPage })))
-const VersionsPage = lazy(() => import('./mapping/VersionsPage').then((m) => ({ default: m.VersionsPage })))
-const NewLotPage = lazy(() => import('./pages/NewLotPage').then((m) => ({ default: m.NewLotPage })))
-const OverridesPage = lazy(() => import('./pages/OverridesPage').then((m) => ({ default: m.OverridesPage })))
+const LotMappingPage = lazy(() => loadLotMappingPage().then((m) => ({ default: m.LotMappingPage })))
+const VersionsPage = lazy(() => loadVersionsPage().then((m) => ({ default: m.VersionsPage })))
+const NewLotPage = lazy(() => loadNewLotPage().then((m) => ({ default: m.NewLotPage })))
+const OverridesPage = lazy(() => loadOverridesPage().then((m) => ({ default: m.OverridesPage })))
 const SnapshotPhotoPage = lazy(() =>
-  import('./pages/SnapshotPhotoPage').then((m) => ({ default: m.SnapshotPhotoPage })),
+  loadSnapshotPhotoPage().then((m) => ({ default: m.SnapshotPhotoPage })),
 )
-const SnapshotsPage = lazy(() => import('./pages/SnapshotsPage').then((m) => ({ default: m.SnapshotsPage })))
-const UploadPage = lazy(() => import('./pages/UploadPage').then((m) => ({ default: m.UploadPage })))
+const SnapshotsPage = lazy(() => loadSnapshotsPage().then((m) => ({ default: m.SnapshotsPage })))
+const UploadPage = lazy(() => loadUploadPage().then((m) => ({ default: m.UploadPage })))
 
 /** Route table; split out so tests can mount it inside a MemoryRouter. */
 export function AppRoutes() {

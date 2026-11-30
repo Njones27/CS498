@@ -10,8 +10,9 @@ from datetime import datetime
 from typing import Literal
 
 from parking_core.errors import NotPublishedError, PermanentJobError
+from parking_core.images import IMMUTABLE_CACHE_CONTROL, make_display_image
 from parking_core.interfaces import Aligner, SpaceScorer
-from parking_core.keys import layout_snapshot_key
+from parking_core.keys import display_image_key, layout_snapshot_key
 from parking_core.models import (
     CarBox,
     Cutoffs,
@@ -88,7 +89,9 @@ def process_message(
 
     started = time.monotonic()
     try:
-        written, layout_version, detections = _run(image_id, adapters, aligner, scorer, cutoffs)
+        written, layout_version, detections, image_size_px = _run(
+            image_id, adapters, aligner, scorer, cutoffs
+        )
     except PermanentJobError as exc:
         log.warning("Job %s failed permanently: %s", image_id, exc)
         moved = repo.transition_job(
@@ -128,6 +131,11 @@ def process_message(
         return ProcessResult(image_id, "failed_retryable", str(exc))
 
     repo.put_detections(image_id, detections)  # overlay debug data; an overwrite, so idempotent
+    size_fields: dict[str, int] = (
+        {"image_width": image_size_px[0], "image_height": image_size_px[1]}
+        if image_size_px is not None
+        else {}
+    )
     moved = repo.transition_job(
         image_id,
         {JobStatus.PROCESSING},
@@ -139,6 +147,7 @@ def process_message(
         processing_ms=int((time.monotonic() - started) * 1000),
         model_version=scorer.model_version,
         layout_version=layout_version,
+        **size_fields,
     )
     if not moved:
         # Another worker changed the job while we ran (visibility timeout expired). Our
@@ -183,10 +192,10 @@ def _run(
     aligner: Aligner,
     scorer: SpaceScorer,
     cutoffs: Cutoffs,
-) -> tuple[int, int, list[CarBox]]:
+) -> tuple[int, int, list[CarBox], tuple[int, int] | None]:
     """Score one photo and write observations/statuses.
 
-    Returns (spaces, layout version, every detection on the photo, any class)."""
+    Returns (spaces, layout version, detections, original (width, height) if decodable)."""
     repo = adapters.repository
     snapshot = repo.get_snapshot(image_id)
     if snapshot is None:
@@ -203,6 +212,22 @@ def _run(
         image = adapters.object_store.get(snapshot.s3_key)
     except KeyError as exc:
         raise PermanentJobError("Photo missing from storage") from exc
+
+    image_size_px: tuple[int, int] | None = None
+    display = make_display_image(image)
+    if display is not None:
+        image_size_px = (display.original_width, display.original_height)
+        dkey = display_image_key(snapshot.s3_key)
+        try:
+            if not adapters.object_store.exists(dkey):
+                adapters.object_store.put(
+                    dkey,
+                    display.data,
+                    display.content_type,
+                    cache_control=IMMUTABLE_CACHE_CONTROL,
+                )
+        except Exception:
+            log.warning("Could not write display copy for snapshot %s", image_id, exc_info=True)
 
     outlines = aligner.align(image, viewpoint)  # AlignmentError is a PermanentJobError
     # A stall the reference photo cuts off is outlined only up to the border: never wholly in
@@ -253,7 +278,7 @@ def _run(
     repo.put_observations(observations)
     for status in statuses:
         repo.update_status_if_newer(status)
-    return len(observations), layout.version, list(scorer.last_detections)
+    return len(observations), layout.version, list(scorer.last_detections), image_size_px
 
 
 def _load_layout(adapters: Adapters, snapshot: Snapshot) -> PublishedLayout:

@@ -1,5 +1,5 @@
 // Bump CACHE_VERSION on new releases to invalidate stale static assets and precached files.
-const CACHE_VERSION = 'v1'
+const CACHE_VERSION = 'v2'
 const CACHE_NAME = `parking-app-${CACHE_VERSION}`
 const API_CACHE_NAME = `parking-api-${CACHE_VERSION}`
 
@@ -14,6 +14,10 @@ const STATIC_ASSETS = [
   './icons/icon-512.png',
   './icons/icon-maskable-192.png',
   './icons/icon-maskable-512.png',
+  './fonts/inter-latin.woff2',
+  './fonts/jetbrains-mono-latin.woff2',
+  './fonts/barlow-500-latin.woff2',
+  './fonts/barlow-600-latin.woff2',
 ]
 
 self.addEventListener('install', (event) => {
@@ -45,7 +49,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)
 
-  // Only handle GET requests and same-origin / font requests
+  // Only handle GET requests
   if (request.method !== 'GET') return
 
   // Navigation requests: Network-first, fallback to cached index.html
@@ -68,12 +72,46 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Public driver API calls (/api/lots, /api/lots/:lotId, and /api/lots/:lotId/status):
-  // Network-first with cache fallback for offline viewing.
+  // Public driver API calls:
+  // - /api/lots and /api/lots/:lotId/status use stale-while-revalidate for instant repeat
+  //   visits, unless X-Fresh: 1 is set (Refresh button), which goes network-first.
+  // - /api/lots/:lotId uses network-first with cache fallback.
   // Explicitly excludes admin endpoints, auth endpoints, or photo/upload assets.
+  const isSwrDriverApi =
+    /\/api\/lots(?:\/[^/]+\/status)?$/.test(url.pathname) &&
+    !url.pathname.includes('/admin/')
   const isPublicDriverApi =
     /\/api\/lots(?:\/[^/]+(?:\/status)?)?$/.test(url.pathname) &&
     !url.pathname.includes('/admin/')
+
+  const offlineResponse = () =>
+    new Response(
+      JSON.stringify({ error: 'offline', message: 'You are currently offline' }),
+      {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    )
+
+  if (isSwrDriverApi && request.headers.get('X-Fresh') !== '1') {
+    event.respondWith(
+      caches.open(API_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request.url)
+        const revalidate = fetch(request).then((response) => {
+          if (response.ok) {
+            cache.put(request.url, response.clone())
+          }
+          return response
+        })
+        if (cached) {
+          event.waitUntil(revalidate.catch(() => {}))
+          return cached
+        }
+        return revalidate.catch(offlineResponse)
+      }),
+    )
+    return
+  }
 
   if (isPublicDriverApi) {
     event.respondWith(
@@ -81,20 +119,13 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok) {
             const clone = response.clone()
-            caches.open(API_CACHE_NAME).then((cache) => cache.put(request, clone))
+            caches.open(API_CACHE_NAME).then((cache) => cache.put(request.url, clone))
           }
           return response
         })
         .catch(async () => {
-          const cached = await caches.match(request)
-          if (cached) return cached
-          return new Response(
-            JSON.stringify({ error: 'offline', message: 'You are currently offline' }),
-            {
-              status: 503,
-              headers: { 'Content-Type': 'application/json' },
-            },
-          )
+          const cached = await caches.match(request.url)
+          return cached || offlineResponse()
         }),
     )
     return
@@ -110,7 +141,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       if (cached) return cached
       return fetch(request).then((response) => {
-        if (response.ok && (url.origin === location.origin || url.hostname.includes('fonts.'))) {
+        if (response.ok && url.origin === location.origin) {
           const clone = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
         }

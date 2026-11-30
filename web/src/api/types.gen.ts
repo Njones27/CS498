@@ -1399,6 +1399,11 @@ export interface components {
             error: string | null;
             /** Finished */
             finished: boolean;
+            /**
+             * Height
+             * @description Original photo height in pixels, so overlays align when photoUrl is resized
+             */
+            height?: number | null;
             /** Imageid */
             imageId: string;
             /**
@@ -1416,7 +1421,7 @@ export interface components {
             observations: components["schemas"]["ObservationOut"][];
             /**
              * Photourl
-             * @description Short-lived URL for the uploaded photo; null when it is not in storage
+             * @description Presigned URL for the photo (display copy when available); null when missing
              */
             photoUrl: string | null;
             /** Processingms */
@@ -1428,6 +1433,11 @@ export interface components {
             rescoreOf?: string | null;
             /** Viewid */
             viewId: string;
+            /**
+             * Width
+             * @description Original photo width in pixels, so overlays align when photoUrl is resized
+             */
+            width?: number | null;
         };
         /** SnapshotOut */
         SnapshotOut: {

@@ -275,5 +275,13 @@ class SnapshotDetail(SnapshotOut):
         "count towards car overlap)"
     )
     photo_url: str | None = Field(
-        description="Short-lived URL for the uploaded photo; null when it is not in storage"
+        description="Presigned URL for the photo (display copy when available); null when missing"
+    )
+    width: int | None = Field(
+        default=None,
+        description="Original photo width in pixels, so overlays align when photoUrl is resized",
+    )
+    height: int | None = Field(
+        default=None,
+        description="Original photo height in pixels, so overlays align when photoUrl is resized",
     )

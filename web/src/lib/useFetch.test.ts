@@ -31,4 +31,26 @@ describe('useFetch', () => {
     await act(async () => {})
     expect(result.current.data).toBe(2)
   })
+
+  it('passes fresh=false on initial load and key change, and fresh=true on reload()', async () => {
+    const calls: Array<{ key: string; fresh: boolean | undefined }> = []
+    const { result, rerender } = renderHook(
+      ({ k }) =>
+        useFetch((opts) => {
+          calls.push({ key: k, fresh: opts?.fresh })
+          return Promise.resolve(k)
+        }, k),
+      { initialProps: { k: 'a' } },
+    )
+    await act(async () => {})
+    act(() => result.current.reload())
+    await act(async () => {})
+    rerender({ k: 'b' })
+    await act(async () => {})
+    expect(calls).toEqual([
+      { key: 'a', fresh: false },
+      { key: 'a', fresh: true },
+      { key: 'b', fresh: false },
+    ])
+  })
 })

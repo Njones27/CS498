@@ -132,3 +132,54 @@ def test_detail_survives_a_storage_failure(client, admin_headers, adapters, capl
     assert r.status_code == 200
     assert r.json()["photoUrl"] is None
     assert "Photo URL unavailable" in caplog.text
+
+
+def test_detail_prefers_display_copy_and_returns_original_dimensions(
+    client, admin_headers, adapters
+):
+    import hashlib
+    import io
+
+    from parking_core import keys
+    from parking_core.models import Cutoffs
+    from parking_worker.aligners import IdentityAligner
+    from parking_worker.poller import run_once
+    from parking_worker.scorers import StubScorer
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), color=(20, 80, 140)).save(buf, format="JPEG")
+    real_bytes = buf.getvalue()
+    sha = hashlib.sha256(real_bytes).hexdigest()
+
+    image_id = upload(client, admin_headers, data=real_bytes, sha=sha)
+    assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
+    result = run_once(adapters, IdentityAligner(), StubScorer(), Cutoffs())
+    assert result is not None and result.outcome == "completed"
+
+    detail = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()
+    snap = adapters.repository.get_snapshot(image_id)
+    assert snap is not None
+    disp_key = keys.display_image_key(snap.s3_key)
+    assert detail["photoUrl"] == f"/api/_test/objects/{disp_key}"
+    assert (detail["width"], detail["height"]) == (3000, 2000)
+
+    photo = client.get(detail["photoUrl"].removeprefix("/api"))
+    assert photo.status_code == 200
+    assert photo.headers["content-type"] == "image/webp"
+    assert photo.headers["cache-control"] == "public, max-age=31536000, immutable"
+    with Image.open(io.BytesIO(photo.content)) as disp_img:
+        assert disp_img.size == (2048, 1365)
+
+
+def test_detail_falls_back_to_original_when_no_display_copy(client, admin_headers, adapters):
+    data = b"\xff\xd8\xff\xe0 old photo"
+    image_id = upload(client, admin_headers, data=data)
+    assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
+    complete(adapters, image_id)
+
+    detail = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()
+    assert detail["photoUrl"].startswith("/api/_test/objects/raw/test-lot/V1/")
+    assert not detail["photoUrl"].endswith(".display.webp")
+    assert detail["width"] is None
+    assert detail["height"] is None

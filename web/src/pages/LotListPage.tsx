@@ -10,7 +10,10 @@ import { useFetch } from '../lib/useFetch'
 
 /** US-15: every lot with how full it is. Public; never asks to sign in. */
 export function LotListPage() {
-  const { data, error, loading, reload } = useFetch(() => api.get<LotListItem[]>('/lots'), 'lots')
+  const { data, error, loading, fetchedAt, reload } = useFetch(
+    (opts) => api.get<LotListItem[]>('/lots', opts?.fresh ? { 'X-Fresh': '1' } : undefined),
+    'lots',
+  )
 
   return (
     <Main>
@@ -28,13 +31,13 @@ export function LotListPage() {
       {loading && !data && <p>Loading…</p>}
       {data && data.length === 0 && <p>No lots are published yet.</p>}
       <ul className="lot-list" role="list">
-        {data?.map((lot) => <LotRow key={lot.lotId} lot={lot} />)}
+        {data?.map((lot) => <LotRow key={lot.lotId} lot={lot} now={fetchedAt} />)}
       </ul>
     </Main>
   )
 }
 
-function LotRow({ lot }: { lot: LotListItem }) {
+function LotRow({ lot, now }: { lot: LotListItem; now: number }) {
   const { summary } = lot
   const recentPercent = displayOpenPercent(summary)
   const oldPercent = lastReadingPercent(summary)
@@ -45,6 +48,11 @@ function LotRow({ lot }: { lot: LotListItem }) {
   // With no recent readings, the last ones still show, labeled with their age.
   const lastReading =
     oldPercent !== null && summary.lastObservedAt ? `Last reading ${relativeTime(summary.lastObservedAt)}` : null
+  // When served from the SW cache, summary.isStale reflects when it was cached; recheck against now.
+  const cachedIsOld =
+    summary.lastObservedAt != null &&
+    now - Date.parse(summary.lastObservedAt) > lot.staleAfterMinutes * 60_000
+  const isStale = summary.isStale || cachedIsOld
 
   return (
     <li>
@@ -81,7 +89,7 @@ function LotRow({ lot }: { lot: LotListItem }) {
           {lastReading ? (
             <span className="stale-note">{lastReading}</span>
           ) : (
-            summary.isStale && <span className="stale-note">Some data out of date</span>
+            isStale && <span className="stale-note">Some data out of date</span>
           )}
         </div>
       </Link>

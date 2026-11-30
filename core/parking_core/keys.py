@@ -107,5 +107,12 @@ def reference_image_key(lot_id: str, view_id: str, sha256: str) -> str:
     return f"reference/{lot_id}/{view_id}/{sha256[:12]}"
 
 
+def display_image_key(original_key: str) -> str:
+    """Key for the browser-sized display copy stored next to a reference or raw photo."""
+    folder, sep, name = original_key.rpartition("/")
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    return f"{folder}{sep}{stem}.display.webp"
+
+
 def layout_snapshot_key(lot_id: str, version: int) -> str:
     return f"layouts/{lot_id}/v{version}.json"

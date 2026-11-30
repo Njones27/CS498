@@ -1266,5 +1266,12 @@ describe('ReferencePhotoPanel (US-08)', () => {
       expect(v1.crop).toBeNull()
       expect(v1.keepCrop).toBe(false)
     })
+
+    it('renders the reference photo with async decoding and high fetch priority', () => {
+      renderPanel({ draft: rylanDraftFixture })
+      const img = screen.getByRole('img', { name: 'Reference for North Corner' })
+      expect(img).toHaveAttribute('decoding', 'async')
+      expect(img).toHaveAttribute('fetchpriority', 'high')
+    })
   })
 })

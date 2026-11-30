@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 from pydantic.alias_generators import to_camel
@@ -268,6 +268,8 @@ class Snapshot(CamelModel):
     created_at: datetime
     queued_at: datetime | None = None
     completed_at: datetime | None = None
+    image_width: int | None = None
+    image_height: int | None = None
 
 
 def effective_status(snapshot: Snapshot, now: datetime) -> str:
@@ -502,6 +504,14 @@ class ObjectInfo(CamelModel):
 
     size_bytes: int
     content_type: str
+
+
+class LotState(NamedTuple):
+    """All live state for a lot (statuses, closures and overrides), fetched in one query."""
+
+    statuses: list[SpaceStatus]
+    closures: list[Closure]
+    overrides: list[StateOverride]
 
 
 def utcnow() -> datetime:

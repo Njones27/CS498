@@ -1,25 +1,31 @@
 import { useCallback, useEffect, useState } from 'react'
 import { errorMessage } from '../api/client'
 
+export interface FetchOptions {
+  /** True when triggered by reload(), so callers can bypass caches (e.g. X-Fresh: 1). */
+  fresh: boolean
+}
+
 export interface FetchState<T> {
   data: T | null
   error: string | null
   loading: boolean
+  fetchedAt: number
   reload: () => void
 }
 
 /** Load data with an async function; re-runs (from empty) when `key` changes, or on reload(). */
-export function useFetch<T>(load: () => Promise<T>, key: string): FetchState<T> {
+export function useFetch<T>(load: (options?: FetchOptions) => Promise<T>, key: string): FetchState<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [tick, setTick] = useState(0)
-  const [loadedKey, setLoadedKey] = useState(key)
+  const [fetchedAt, setFetchedAt] = useState(() => Date.now())
+  const [trigger, setTrigger] = useState({ key, tick: 0, fresh: false })
 
   // A new key means a different resource: drop the previous one's data during render so no
   // frame ever pairs it with the new key. reload() keeps the current data while refetching.
-  if (loadedKey !== key) {
-    setLoadedKey(key)
+  if (trigger.key !== key) {
+    setTrigger({ key, tick: 0, fresh: false })
     setData(null)
     setError(null)
     setLoading(true)
@@ -28,10 +34,11 @@ export function useFetch<T>(load: () => Promise<T>, key: string): FetchState<T> 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    load()
+    load({ fresh: trigger.fresh })
       .then((d) => {
         if (cancelled) return
         setData(d)
+        setFetchedAt(Date.now())
         setError(null)
       })
       .catch((e: unknown) => {
@@ -44,8 +51,11 @@ export function useFetch<T>(load: () => Promise<T>, key: string): FetchState<T> 
       cancelled = true
     }
     // `load` is intentionally keyed by `key` so callers can pass inline closures.
-  }, [key, tick])
+  }, [trigger.key, trigger.tick])
 
-  const reload = useCallback(() => setTick((t) => t + 1), [])
-  return { data, error, loading, reload }
+  const reload = useCallback(
+    () => setTrigger((t) => ({ key: t.key, tick: t.tick + 1, fresh: true })),
+    [],
+  )
+  return { data, error, loading, fetchedAt, reload }
 }

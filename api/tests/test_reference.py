@@ -537,3 +537,59 @@ def test_a_new_photo_drops_a_crop_not_saved_for_future_uploads(client, admin_hea
     repo.update_viewpoint("test-lot", "V1", crop=Crop(x=0.1, y=0.2, w=0.5, h=0.6))
     assert _complete(client, admin_headers, _stored(adapters, SAMPLE_BYTES)).status_code == 200
     assert repo.get_viewpoint("test-lot", "V1").crop is None
+
+
+def test_complete_stores_resized_display_copy_and_keeps_original_dimensions(
+    client, admin_headers, adapters
+):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), color=(30, 90, 150)).save(buf, format="JPEG")
+    real_bytes = buf.getvalue()
+    sha = _stored(adapters, real_bytes)
+
+    r = _complete(client, admin_headers, sha)
+    assert r.status_code == 200, r.text
+    ref = r.json()["referenceImage"]
+    assert (ref["width"], ref["height"]) == (3000, 2000)
+
+    orig_key = keys.reference_image_key("test-lot", "V1", sha)
+    disp_key = keys.display_image_key(orig_key)
+    assert ref["url"] == f"/api/_test/objects/{disp_key}"
+    assert adapters.object_store.exists(orig_key)
+    assert adapters.object_store.exists(disp_key)
+
+    obj = client.get(ref["url"].removeprefix("/api"))
+    assert obj.status_code == 200
+    assert obj.headers["content-type"] == "image/webp"
+    assert obj.headers["cache-control"] == "public, max-age=31536000, immutable"
+    with Image.open(io.BytesIO(obj.content)) as disp_img:
+        assert disp_img.size == (2048, 1365)
+
+    # Draft layout also serves the display copy with original pixel dimensions.
+    draft = get_draft(client, admin_headers)
+    v1 = next(v for v in draft["viewpoints"] if v["viewId"] == "V1")
+    assert v1["referenceImage"]["url"] == f"/api/_test/objects/{disp_key}"
+    assert (v1["referenceImage"]["width"], v1["referenceImage"]["height"]) == (3000, 2000)
+
+    # Replacing the unpublished photo deletes both the original and its display copy.
+    sha2 = _stored(adapters, SAMPLE_BYTES_2)
+    assert _complete(client, admin_headers, sha2).status_code == 200
+    assert not adapters.object_store.exists(orig_key)
+    assert not adapters.object_store.exists(disp_key)
+
+
+def test_draft_falls_back_to_original_url_when_no_display_copy(client, admin_headers, adapters):
+    sha = _stored(adapters, SAMPLE_BYTES)
+    r = _complete(client, admin_headers, sha)
+    assert r.status_code == 200
+    orig_key = keys.reference_image_key("test-lot", "V1", sha)
+    assert not adapters.object_store.exists(keys.display_image_key(orig_key))
+    assert r.json()["referenceImage"]["url"] == f"/api/_test/objects/{orig_key}"
+
+    draft = get_draft(client, admin_headers)
+    v1 = next(v for v in draft["viewpoints"] if v["viewId"] == "V1")
+    assert v1["referenceImage"]["url"] == f"/api/_test/objects/{orig_key}"

@@ -6,6 +6,8 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Query
+from parking_core import keys
+from parking_core.images import IMMUTABLE_CACHE_CONTROL
 from parking_core.models import CarBox, JobStatus, Snapshot, effective_status
 from parking_core.settings import Adapters
 
@@ -93,15 +95,22 @@ def get_snapshot(
         observations=observations,
         detections=[car_box_out(b) for b in repo.get_detections(image_id)],
         photo_url=photo_url(adapters, snap),
+        width=snap.image_width,
+        height=snap.image_height,
     )
 
 
 def photo_url(adapters: Adapters, snap: Snapshot) -> str | None:
-    """Presigned GET for the photo, or None when it is missing or storage fails: the photo is
-    optional on the detail page, so a storage hiccup must not fail the whole request."""
+    """Presigned GET for the display-size photo (or original fallback), or None when missing:
+    the photo is optional on the detail page, so a storage hiccup must not fail the request."""
     store = adapters.object_store
     try:
-        return store.presign_get(snap.s3_key) if store.exists(snap.s3_key) else None
+        display_key = keys.display_image_key(snap.s3_key)
+        if store.exists(display_key):
+            return store.presign_get(display_key, cache_control=IMMUTABLE_CACHE_CONTROL)
+        if store.exists(snap.s3_key):
+            return store.presign_get(snap.s3_key, cache_control=IMMUTABLE_CACHE_CONTROL)
+        return None
     except Exception:
         log.warning("Photo URL unavailable for snapshot %s", snap.image_id, exc_info=True)
         return None

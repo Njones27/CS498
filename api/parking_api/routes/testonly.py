@@ -36,8 +36,10 @@ def test_object(key: str, adapters: AdaptersDep) -> Response:
     try:
         data = store.get(key)
         content_type = store.content_type(key)  # type: ignore[attr-defined]
+        cache_control = store.cache_control(key)  # type: ignore[attr-defined]
     except KeyError:
         raise error(404, "not_found", "Object not found") from None
-    return Response(
-        content=data, media_type=content_type, headers={"X-Content-Type-Options": "nosniff"}
-    )
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+    return Response(content=data, media_type=content_type, headers=headers)
