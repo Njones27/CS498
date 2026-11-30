@@ -607,10 +607,22 @@ export interface components {
          * @description The part of a reference photo that shows the lot, as fractions of the photo (0..1).
          *     Find stalls looks only inside it, so roofs, roads and fields around the lot cannot add
          *     false stalls, and a smaller area is searched faster.
+         *
+         *     A rectangle crop is the box (x, y, w, h). A custom crop is the shape the admin drew,
+         *     `polygon`, and the box is its bounding box: Find stalls searches the box and blanks out
+         *     what lies outside the shape.
          */
         Crop: {
             /** H */
             h: number;
+            /**
+             * Polygon
+             * @description A custom crop's corners in drawing order, as photo fractions; absent for a rectangle
+             */
+            polygon?: [
+                number,
+                number
+            ][] | null;
             /** W */
             w: number;
             /** X */

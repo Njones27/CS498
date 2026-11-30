@@ -28,7 +28,7 @@ from ..scorers.acpds_yolo import CarDetector, Detection, decode_photo
 from . import rows as R
 from .angled import car_stalls, paint_misses_cars, parked_cars
 from .cars import Car, car_boxes, to_frame
-from .crop import crop_box, uncrop
+from .crop import crop_box, inside_shape, mask_outside, uncrop, usable
 from .frame import Frame, make_frame
 from .ground import GroundFrame, ground_frame
 from .lines import divider_angle, paint_colors, segments, stroke_width
@@ -73,12 +73,15 @@ class LayoutProposerImpl:
     def propose(self, image: bytes, crop: Crop | None = None) -> list[ProposedStall]:
         photo = decode_photo(image, max_side=DETECT_SIDE)
         height, width = photo.shape[:2]
+        crop = usable(crop, width, height)
         box = crop_box(crop, width, height)
-        bgr = photo[box[1] : box[3], box[0] : box[2]]
+        # A custom crop's shape: what lies outside it is painted over in the lot's colour.
+        bgr = mask_outside(photo[box[1] : box[3], box[0] : box[2]], crop, box, width, height)
         detections = self.car_detector(bgr) if self.car_detector is not None else []
         # Inside a crop its borders are not the photo's: rows end at their last divider.
-        cropped = box != (0, 0, width, height)
-        return uncrop(propose_stalls(bgr, detections, to_edge=not cropped), box, width, height)
+        cropped = box != (0, 0, width, height) or (crop is not None and crop.polygon is not None)
+        found = uncrop(propose_stalls(bgr, detections, to_edge=not cropped), box, width, height)
+        return inside_shape(found, crop)
 
 
 def evidence(stall: R.FrameStall) -> float:

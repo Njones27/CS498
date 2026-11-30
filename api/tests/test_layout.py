@@ -358,6 +358,20 @@ def test_crop_is_saved_and_kept_when_left_out(client, admin_headers):
     assert view(r.json(), "V1")["keepCrop"] is True
 
 
+def test_a_custom_crop_keeps_its_shape(client, admin_headers):
+    body = as_body(get_draft(client, admin_headers))
+    shape = [[0.1, 0.2], [0.6, 0.2], [0.6, 0.8], [0.3, 0.8]]
+    crop = {"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6, "polygon": shape}
+    body["viewpoints"][0]["crop"] = crop
+    r = put(client, admin_headers, body)
+    assert r.status_code == 200, r.text
+    assert view(r.json(), body["viewpoints"][0]["viewId"])["crop"] == crop
+    # Its box must be the shape's bounding box.
+    body = as_body(r.json())
+    body["viewpoints"][0]["crop"] = {**crop, "w": 0.9}
+    assert put(client, admin_headers, body).status_code == 422
+
+
 def test_crop_must_lie_inside_the_photo(client, admin_headers):
     body = as_body(get_draft(client, admin_headers))
     body["viewpoints"][0]["crop"] = {"x": 0.6, "y": 0.0, "w": 0.6, "h": 1.0}

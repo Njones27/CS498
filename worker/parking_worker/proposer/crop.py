@@ -3,18 +3,32 @@
 A drone photo often shows roofs, roads and fields around the lot. Their edges look like paint,
 so the crop keeps them out of the search, and a smaller area is searched (and its cars detected)
 faster and at a finer scale. Stalls come back in whole-photo fractions, as without a crop.
+
+A custom crop is a shape the admin drew round the lot. Its bounding box is searched as a
+rectangle crop is, with everything outside the shape painted over in the lot's own colour
+(`mask_outside`), and stalls whose middle lies outside the shape are dropped (`inside_shape`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+import cv2
 import numpy as np
 from parking_core.models import Crop, Polygon, ProposedStall, Rect, touches_photo_edge
 
 COORD_DIGITS = 4
 MIN_CROP_PX = 32
 """A crop narrower or shorter than this (in photo px) is ignored: the whole photo is searched."""
+
+
+def usable(crop: Crop | None, width: int, height: int) -> Crop | None:
+    """The crop, or None when it is too small to be one (the whole photo is searched)."""
+    if crop is None:
+        return None
+    if crop.w * width < MIN_CROP_PX or crop.h * height < MIN_CROP_PX:
+        return None
+    return crop
 
 
 def crop_box(crop: Crop | None, width: int, height: int) -> tuple[int, int, int, int]:
@@ -90,4 +104,62 @@ def uncrop(
                 }
             )
         )
+    return out
+
+
+def _shape_px(crop: Crop, box: tuple[int, int, int, int], width: int, height: int) -> np.ndarray:
+    """The custom crop's corners in px of the crop ``box`` (int32, for OpenCV)."""
+    assert crop.polygon is not None
+    x0, y0 = box[0], box[1]
+    pts = [(x * width - x0, y * height - y0) for x, y in crop.polygon]
+    return np.round(np.array(pts, dtype=np.float64)).astype(np.int32)
+
+
+def mask_outside(
+    bgr: np.ndarray, crop: Crop | None, box: tuple[int, int, int, int], width: int, height: int
+) -> np.ndarray:
+    """``bgr`` (the crop ``box`` of the photo) with everything outside a custom crop's shape
+    painted the median colour inside it, so roofs and roads there add neither paint nor cars.
+
+    The lot's own colour rather than black: a black edge against grey asphalt reads as a
+    painted line. A rectangle crop, or a shape too small to hold a pixel, leaves ``bgr`` as is."""
+    if crop is None or crop.polygon is None:
+        return bgr
+    mask = np.zeros(bgr.shape[:2], dtype=np.uint8)
+    cv2.fillPoly(mask, [_shape_px(crop, box, width, height)], 255)
+    inside = mask > 0
+    if not inside.any() or inside.all():
+        return bgr
+    out = bgr.copy()
+    out[~inside] = np.median(bgr[inside], axis=0).astype(bgr.dtype)
+    return out
+
+
+def _inside(pt: tuple[float, float], shape: Sequence[tuple[float, float]]) -> bool:
+    """Whether ``pt`` lies inside the polygon ``shape`` (even-odd rule)."""
+    x, y = pt
+    hit = False
+    n = len(shape)
+    for i in range(n):
+        ax, ay = shape[i]
+        bx, by = shape[(i + 1) % n]
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            hit = not hit
+    return hit
+
+
+def inside_shape(stalls: Sequence[ProposedStall], crop: Crop | None) -> list[ProposedStall]:
+    """The stalls (in photo fractions) whose middle lies inside a custom crop's shape: one that
+    lies outside was found on the painted-over part, or is cut by the shape's border. A
+    rectangle crop keeps them all (`uncrop` already dropped the ones it cuts)."""
+    if crop is None or crop.polygon is None:
+        return list(stalls)
+    shape = [(float(x), float(y)) for x, y in crop.polygon]
+    out = []
+    for s in stalls:
+        poly = s.whole_polygon or s.polygon
+        cx = sum(float(p[0]) for p in poly) / len(poly)
+        cy = sum(float(p[1]) for p in poly) / len(poly)
+        if _inside((cx, cy), shape):
+            out.append(s)
     return out
