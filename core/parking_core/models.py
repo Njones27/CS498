@@ -83,20 +83,51 @@ class Rect(CamelModel):
     h: FiniteFloat
 
 
+MAX_CROP_POINTS = 100
+"""Most corners a drawn (custom) crop may have."""
+
+
 class Crop(CamelModel):
     """The part of a reference photo that shows the lot, as fractions of the photo (0..1).
     Find stalls looks only inside it, so roofs, roads and fields around the lot cannot add
-    false stalls, and a smaller area is searched faster."""
+    false stalls, and a smaller area is searched faster.
+
+    A rectangle crop is the box (x, y, w, h). A custom crop is the shape the admin drew,
+    `polygon`, and the box is its bounding box: Find stalls searches the box and blanks out
+    what lies outside the shape."""
 
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
     w: float = Field(gt=0, le=1)
     h: float = Field(gt=0, le=1)
+    polygon: list[Point] | None = Field(
+        default=None,
+        min_length=3,
+        max_length=MAX_CROP_POINTS,
+        exclude_if=lambda v: v is None,
+        description=(
+            "A custom crop's corners in drawing order, as photo fractions; absent for a rectangle"
+        ),
+    )
 
     @model_validator(mode="after")
     def _inside(self) -> Crop:
         if self.x + self.w > 1 + 1e-6 or self.y + self.h > 1 + 1e-6:
             raise ValueError("crop must lie inside the photo")
+        if self.polygon is not None:
+            xs = [p[0] for p in self.polygon]
+            ys = [p[1] for p in self.polygon]
+            if min(xs + ys) < -1e-6 or max(xs + ys) > 1 + 1e-6:
+                raise ValueError("crop corners must lie inside the photo")
+            # The box is the shape's bounding box, so a box and shape that disagree never reach
+            # the worker (it searches the box).
+            if (
+                abs(min(xs) - self.x) > 1e-3
+                or abs(min(ys) - self.y) > 1e-3
+                or abs(max(xs) - (self.x + self.w)) > 1e-3
+                or abs(max(ys) - (self.y + self.h)) > 1e-3
+            ):
+                raise ValueError("a custom crop's box must be its bounding box")
         return self
 
 
