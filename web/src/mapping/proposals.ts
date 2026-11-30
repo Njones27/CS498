@@ -69,8 +69,9 @@ const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floo
  * stall the same size, in the cell its label names, so the schematic grid fits them exactly (labels,
  * snapping and drawing all line up). Proposer rows become the next free row letters, top to bottom, under
  * any spaces already there; rows back to back on the photo touch, and a drive between them stays as an
- * aisle, scaled like the photo. Stalls are numbered left to right; a row starting further right than the
- * others starts at the matching column (C-03, say). The map is scaled to its width, within a sensible
+ * aisle, scaled like the photo. Stalls are numbered left to right from 01 at the first stall of each
+ * section (rows back to back); a row starting further right than the one it backs onto starts at the
+ * matching column (C-03, say). The map is scaled to its width, within a sensible
  * stall size. A label is undefined past row Z (the space then keeps its place, unnamed).
  */
 function layoutOnGrid(draft: DraftLayout, stalls: ProposedStall[]): { rect: DraftRect; label?: string }[] {
@@ -87,18 +88,22 @@ function layoutOnGrid(draft: DraftLayout, stalls: ProposedStall[]): { rect: Draf
   const rows = [...new Set(stalls.map((s) => s.row))].sort((a, b) => a - b)
   const out = new Map<ProposedStall, { rect: DraftRect; label?: string }>()
   let y = draft.spaces.length > 0 ? yBelowAll(draft.spaces) : MARGIN
-  let prevBottom: number | null = null
-  rows.forEach((row, i) => {
-    const inRow = stalls.filter((s) => s.row === row).sort((a, b) => a.mapRect.x - b.mapRect.x)
-    const top = median(inRow.map((s) => s.mapRect.y))
-    if (prevBottom != null) {
-      const gap = top - prevBottom
-      y += boxH + (gap > BACK_TO_BACK * stallH ? Math.round(gap * scale) : 0)
-    }
-    prevBottom = top + median(inRow.map((s) => s.mapRect.h))
+  const byRow = rows.map((row) => stalls.filter((s) => s.row === row).sort((a, b) => a.mapRect.x - b.mapRect.x))
+  const tops = byRow.map((inRow) => median(inRow.map((s) => s.mapRect.y)))
+  // A drive before row i: its gap to the row above is more than rows back to back leave.
+  const gaps = byRow.map((_, i) => (i === 0 ? 0 : tops[i] - (tops[i - 1] + median(byRow[i - 1].map((s) => s.mapRect.h)))))
+  const drive = (i: number) => i > 0 && gaps[i] > BACK_TO_BACK * stallH
+  // Each section of rows back to back is numbered from its own first stall (01), not the lot's: a photo
+  // shot a little turned would otherwise start the far sections at 02 or 03.
+  const sectionLeft = byRow.map((inRow) => inRow[0].mapRect.x)
+  for (let i = 1; i < byRow.length; i++) if (!drive(i)) sectionLeft[i] = Math.min(sectionLeft[i], sectionLeft[i - 1])
+  for (let i = byRow.length - 2; i >= 0; i--) if (!drive(i + 1)) sectionLeft[i] = sectionLeft[i + 1]
+  rows.forEach((_row, i) => {
+    const inRow = byRow[i]
+    if (i > 0) y += boxH + (drive(i) ? Math.round(gaps[i] * scale) : 0)
     const code = first && first.length === 1 ? first.charCodeAt(0) + i : NaN
     const letter = code <= 'Z'.charCodeAt(0) ? String.fromCharCode(code) : undefined
-    const start = Math.max(0, Math.round((inRow[0].mapRect.x - left) / stallW))
+    const start = Math.max(0, Math.round((inRow[0].mapRect.x - sectionLeft[i]) / stallW))
     inRow.forEach((s, k) => {
       const col = start + k
       out.set(s, { rect: { x: MARGIN + col * boxW, y, w: boxW, h: boxH }, label: letter && formatLabel(letter, col + 1) })

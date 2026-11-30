@@ -25,6 +25,7 @@ function setup({ draft = davidFixture(), selectedSpaceId = null, issues = [], pu
   function Harness() {
     const [d, setD] = useState(draft)
     const [selected, setSelected] = useState(selectedSpaceId)
+    const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
     const [hovered, setHovered] = useState<string | null>(null)
     const grid = useSchematicGrid('test-lot', d)
     return (
@@ -44,7 +45,11 @@ function setup({ draft = davidFixture(), selectedSpaceId = null, issues = [], pu
         onSelectSpace={(id) => {
           onSelectSpace(id)
           setSelected(id)
+          // As the mapping page does: picking one space ends a group selection.
+          if (id) setPicked(new Set())
         }}
+        selectedSpaceIds={picked}
+        onSelectSpaces={setPicked}
         hoveredSpaceId={hovered}
         onHoverSpace={(id) => {
           onHoverSpace(id)
@@ -826,5 +831,80 @@ describe('orienting the map', () => {
     expect(dot2).toHaveClass('schematic-space__coverage--pending')
     expect(dot2).not.toHaveClass('schematic-space__coverage--in-view')
     expect(screen.getByLabelText(/A-02.*Proposed outline pending review/i)).toBeInTheDocument()
+  })
+})
+
+describe('groups and sync', () => {
+  const outlinesOf = (d: DraftLayout) => d.viewpoints[0].outlines
+
+  it('Shift+click picks a group; dragging one moves them all a row down, renamed, with the photo outlines left alone', () => {
+    const { last } = setup({ withGrid: true })
+    fireEvent.pointerDown(spaceEl('A-01'), { clientX: 0, clientY: 0, button: 0, shiftKey: true })
+    fireEvent.pointerDown(spaceEl('A-02'), { clientX: 0, clientY: 0, button: 0, shiftKey: true })
+    expect(screen.getByTestId('schematic-group')).toHaveTextContent('2 spaces selected')
+    drag(spaceEl('A-02'), 0, 130)
+    const next = last()
+    expect(byId(next, 'A-01').label).toBe('B-01')
+    expect(byId(next, 'A-02').label).toBe('B-02')
+    expect(byId(next, 'A-03').label).toBe('A-03')
+    expect(byId(next, 'A-01').rect.y).toBeGreaterThan(rectOf(davidFixture(), 'A-01').y + 100)
+    expect(outlinesOf(next)).toEqual(outlinesOf(davidFixture()))
+    expect(screen.getByText(/Moved 2 spaces on the schematic; renamed 2; their photo outlines stay where they are/)).toBeInTheDocument()
+  })
+
+  it('a group move into a space outside the group is refused', () => {
+    const { onChange } = setup({ withGrid: true })
+    fireEvent.pointerDown(spaceEl('A-02'), { clientX: 0, clientY: 0, button: 0, shiftKey: true })
+    fireEvent.pointerDown(spaceEl('A-03'), { clientX: 0, clientY: 0, button: 0, shiftKey: true })
+    drag(spaceEl('A-03'), -110, 0)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByText(/A-01 is in the way/)).toBeInTheDocument()
+  })
+
+  it('the Select tool picks the spaces in a box, and the arrow keys move them a cell at a time', async () => {
+    const { last, user } = setup({ withGrid: true })
+    await user.click(screen.getByRole('button', { name: 'Select' }))
+    const area = screen.getByTestId('schematic-area')
+    // The view starts 60 units left of and above the map: this box spans x 250 to 450.
+    fireEvent.pointerDown(area, { clientX: 310, clientY: 20, button: 0 })
+    fireEvent.pointerMove(window, { clientX: 400, clientY: 100 })
+    expect(screen.getByTestId('schematic-selectbox')).toBeInTheDocument()
+    fireEvent.pointerUp(window, { clientX: 510, clientY: 200 })
+    expect(screen.getByTestId('schematic-group')).toHaveTextContent('2 spaces selected')
+    expect(spaceEl('A-03')).toHaveClass('schematic-space--selected')
+    expect(spaceEl('A-04')).toHaveClass('schematic-space--selected')
+    screen.getByRole('group', { name: 'Schematic editor' }).focus()
+    fireEvent.keyDown(screen.getByRole('group', { name: 'Schematic editor' }), { key: 'ArrowDown' })
+    expect([byId(last(), 'A-03').label, byId(last(), 'A-04').label]).toEqual(['B-03', 'B-04'])
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    expect(screen.queryByTestId('schematic-group')).toBeNull()
+  })
+
+  it('sync off for one space: it moves on the schematic alone, and turning sync back on moves nothing', async () => {
+    const { last, user } = setup({ selectedSpaceId: 'A-01' })
+    await user.click(screen.getByRole('checkbox', { name: 'Sync with photo' }))
+    expect(byId(last(), 'A-01').unsynced).toBe(true)
+    expect(byId(last(), 'A-03').unsynced).toBeUndefined()
+    expect(spaceEl('A-01')).toHaveClass('schematic-space--unsynced')
+    drag(spaceEl('A-01'), 0, 200)
+    expect(byId(last(), 'A-01').rect.y).toBe(240)
+    expect(outlinesOf(last())['A-01']).toEqual(outlinesOf(davidFixture())['A-01'])
+    const before = last()
+    await user.click(screen.getByRole('checkbox', { name: 'Sync with photo' }))
+    expect(byId(last(), 'A-01').unsynced).toBeUndefined()
+    expect(last().spaces.map((s) => s.rect)).toEqual(before.spaces.map((s) => s.rect))
+    expect(outlinesOf(last())).toEqual(outlinesOf(before))
+  })
+
+  it('Number rows from 1 moves a row that starts at 02 back to 01; the photo stays', async () => {
+    // Row A numbered from 02: its spaces sit one column in.
+    const shifted = davidFixture()
+    shifted.spaces = shifted.spaces.map((sp, k) => ({ ...sp, label: `A-0${k + 2}` }))
+    const { last, user } = setup({ draft: shifted, withGrid: true })
+    await user.click(screen.getByRole('button', { name: 'Number rows from 1' }))
+    const next = last()
+    expect(next.spaces.filter((sp) => !sp.retired).map((sp) => sp.label)).toEqual(['A-01', 'A-02', 'A-03', 'A-04'])
+    expect(outlinesOf(next)).toEqual(outlinesOf(shifted))
+    expect(screen.getByText(/Numbered rows from 01: moved A by 1/)).toBeInTheDocument()
   })
 })

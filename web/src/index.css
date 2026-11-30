@@ -776,6 +776,11 @@ a { color: var(--accent); }
 .schematic-zoom { min-width: 3.2em; text-align: center; }
 .schematic-gridbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem 0.75rem; margin-bottom: 0.5rem; font-size: 0.85rem; }
 .schematic-check { display: inline-flex; align-items: center; gap: 0.3rem; }
+.schematic-selectbox { fill-opacity: 0.25; }
+.schematic-groupbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; margin-bottom: 0.5rem; font-size: 0.85rem; }
+/* Sync off: long dashes on the schematic (and on the photo), so a loose space stands out. */
+.schematic-space--unsynced .schematic-space__rect { stroke-dasharray: 10 5; }
+.ref-sync { font-size: 0.85rem; margin-right: 0.25rem; }
 .schematic-size { display: inline-flex; flex-direction: column; gap: 0.15rem; color: var(--muted); }
 .schematic-size input { width: 5.5em; }
 .schematic-grid { pointer-events: none; }

@@ -21,7 +21,7 @@ import type { DraftLayout, DraftRect, DraftSpace, Outline, OutlineReview, Point 
 //    paint from Find stalls, the paint decides: a parked car's outline leans towards the camera (the
 //    car has a height), the paint lies flat on the ground (`paintLeans`).
 // 4. Grid: rows level, top to bottom A, B, C ..., back to back or with the drive between them; numbers
-//    run along each row; every stall the same box, so the result sits on the schematic grid (label =
+//    run along each row, from 01 at the first stall of each section of rows back to back; every stall the same box, so the result sits on the schematic grid (label =
 //    cell). North turns with the map (the rotation that best maps the old map onto the new one).
 // 5. Gaps: a stall missing inside a row (up to MAX_GAP) is found: a new space in its cell, with an outline
 //    projected back onto the photo for the admin to accept or reject, like the layout proposer's.
@@ -151,6 +151,10 @@ export interface StraightenOptions {
   /** Painted line pieces seen next to the stalls (x1, y1, x2, y2, photo fractions): they lie on the
    * ground, so the stalls' angle to their row is read from them when there are enough. */
   paint?: [number, number, number, number][]
+  /** Number each section of rows (back to back) from 01 at its own first stall (the default), or from
+   * the lot's first stall: for stalls seen from parked cars, whose first car need not be in a row's first
+   * stall. */
+  numberFrom?: 'section' | 'lot'
 }
 
 export interface StraightenResult {
@@ -534,7 +538,6 @@ export function straightenFromPhoto(
   const steps = rows.flatMap((r) => r.centres.slice(1).map((p, i) => dot(sub(p, r.centres[i]), r.dir))).filter((v) => v > 0)
   const spacing = steps.length > 0 ? median(steps) : 1
   const pitch = median(steps.filter((v) => v > 0.6 * spacing)) || spacing
-  const left = Math.min(...rows.flatMap((r) => r.centres.map((p) => p[0])))
 
   // 4. Boxes: the lot's usual space width, as deep as the ground says.
   const widths = draft.spaces.filter((sp) => !sp.retired).map((sp) => sp.rect.w)
@@ -569,6 +572,20 @@ export function straightenFromPhoto(
   const between = rows.slice(1).map((row, i) => row.y - rows[i].y - depth)
   const drives = between.filter((g) => g > BACK_TO_BACK * depth)
   const aisle = drives.length > 0 ? Math.round((boxH * median(drives)) / depth) : 0
+  // Each section of rows (back to back, no drive between them) is numbered from where it starts, so its
+  // first stall is 01 whatever the other sections do. Counted from the lot's first stall instead, a photo
+  // shot a little turned or at a slant pushes the far sections' first stalls to 02 or 03.
+  // Stalls seen from parked cars count from the lot's first car instead (numberFrom 'lot').
+  const bySection = options.numberFrom !== 'lot'
+  const sectionLeft: number[] = []
+  rows.forEach((row, i) => {
+    const first = row.centres[0][0]
+    const joined = i > 0 && (!bySection || !(between[i - 1] > BACK_TO_BACK * depth))
+    sectionLeft[i] = joined ? Math.min(sectionLeft[i - 1], first) : first
+  })
+  for (let i = rows.length - 2; i >= 0; i--) {
+    if (!bySection || !(between[i] > BACK_TO_BACK * depth)) sectionLeft[i] = sectionLeft[i + 1]
+  }
   rows.forEach((row, i) => {
     if (i > 0) y += boxH + (between[i - 1] > BACK_TO_BACK * depth ? aisle : 0)
     const letter = i < 26 ? String.fromCharCode(65 + i) : undefined
@@ -577,8 +594,8 @@ export function straightenFromPhoto(
     if (letter) leans[letter] = skew
     const backing = support?.get(row.source)
     if (letter && backing) paintSupport[letter] = backing
-    // Numbered along the row from where it starts; a gap of a missing stall or more is kept.
-    const start = Math.max(0, Math.round((row.centres[0][0] - left) / pitch))
+    // Numbered along the row from where its section starts; a gap of a missing stall or more is kept.
+    const start = Math.max(0, Math.round((row.centres[0][0] - sectionLeft[i]) / pitch))
     const used = new Set<number>()
     let along = 0
     let prevCol = -1
@@ -746,7 +763,8 @@ export function straightenFoundCars(
       }
     }
     const lookedAt: DraftLayout = { ...current, viewpoints: current.viewpoints.map((v) => (v.viewId === viewId ? { ...v, outlines: seen } : v)) }
-    const result = straightenFromPhoto(lookedAt, viewId, { paint, fitOn: cars })
+    // A row's first car need not be in its first stall, so rows are numbered from the lot's first car.
+    const result = straightenFromPhoto(lookedAt, viewId, { paint, fitOn: cars, numberFrom: 'lot' })
     if (typeof result === 'string') return result
     const drop = new Set(result.loose.filter((id) => found.has(id)))
     if (drop.size === 0 || round === STRAY_ROUNDS) {

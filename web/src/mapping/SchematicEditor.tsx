@@ -42,12 +42,13 @@ import {
   type Grid,
   type GridSizes,
 } from './schematic/grid'
+import { moveGroupBy, moveGroupByCells, numberRowsFromOne, type GroupMove } from './schematic/group'
 import { duplicateLabelIds, nextRowStart, parseLabel, type ParsedLabel } from './schematic/labels'
 import { straightenFromPhoto } from './straighten'
 import { Compass } from '../components/Compass'
 import { normalDeg, turnedBox, turn, unturn } from '../lib/mapView'
 import { rowEnds, stallPoints } from '../lib/stall'
-import { addSpaceOnSchematic, addSpacesInCells, afterRectChange, copySpace, dropPendingProposals, photoToSchematic, proposeOutlines } from './sync'
+import { addSpaceOnSchematic, addSpacesInCells, afterRectChange, copySpace, dropPendingProposals, photoToSchematic, proposeOutlines, setSynced } from './sync'
 import type { GridControls } from './useSchematicGrid'
 import type { DraftLayout, DraftRect, DraftSpace, Issue, MapShift, MappingSelection, Point, SpaceType } from './types'
 import { DetentKnob } from '../components/lab/DetentKnob'
@@ -97,8 +98,10 @@ interface Camera {
   h: number
 }
 
-/** What a drag on empty schematic does: move the view, or draw a new space. */
-type Tool = 'pan' | 'draw'
+/** What a drag on empty schematic does: move the view, draw a new space, or select the spaces in a box. */
+type Tool = 'pan' | 'draw' | 'select'
+
+const NO_IDS: ReadonlySet<string> = new Set()
 
 const ZOOM_STEP = 1.25
 const MIN_ZOOM = 0.25
@@ -141,7 +144,8 @@ export function SchematicEditor({
   photoViewId = null,
   selectedSpaceId,
   onSelectSpace,
-  selectedSpaceIds,
+  selectedSpaceIds = NO_IDS,
+  onSelectSpaces,
   hoveredSpaceId,
   onHoverSpace,
 }: SchematicEditorProps) {
@@ -153,6 +157,10 @@ export function SchematicEditor({
   const [mx, my] = [width / 2, height / 2]
   const svgRef = useRef<SVGSVGElement>(null)
   const [preview, setPreview] = useState<{ spaceId: string; rect: DraftRect } | null>(null)
+  // A group being dragged: how far its spaces would move (schematic units).
+  const [groupPreview, setGroupPreview] = useState<{ dx: number; dy: number } | null>(null)
+  // The box being dragged out with the Select tool.
+  const [selectBox, setSelectBox] = useState<DraftRect | null>(null)
   // null follows the map area as it grows; zooming or panning pins the view.
   const [camera, setCamera] = useState<Camera | null>(null)
   const fit = fitCamera(width, height, turnBy)
@@ -169,9 +177,9 @@ export function SchematicEditor({
   const noteId = useId()
 
   // A drag listens on window; it reads the latest draft and callback when the pointer is released.
-  const latest = useRef({ draft, onChange, snapGrid, grid: grid?.grid ?? null })
+  const latest = useRef({ draft, onChange, snapGrid, grid: grid?.grid ?? null, picked: selectedSpaceIds })
   useEffect(() => {
-    latest.current = { draft, onChange, snapGrid, grid: grid?.grid ?? null }
+    latest.current = { draft, onChange, snapGrid, grid: grid?.grid ?? null, picked: selectedSpaceIds }
   })
   const stopDrag = useRef<(() => void) | null>(null)
   useEffect(() => () => stopDrag.current?.(), [])
@@ -289,12 +297,17 @@ export function SchematicEditor({
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_THRESHOLD_PX) return
       moved = true
       if (mode === 'pan') setCamera({ ...v0, x: v0.x - (ev.clientX - x0) * scale, y: v0.y - (ev.clientY - y0) * scale })
+      else if (mode === 'select') setSelectBox(spanRect(start, toUnits(ev.clientX, ev.clientY)))
       else if (snapGrid) setDrawCells(cellsIn(snapGrid, start, toUnits(ev.clientX, ev.clientY)))
       else setDrawBox(spanRect(start, toUnits(ev.clientX, ev.clientY)))
     }
     const onUp = (ev: PointerEvent) => {
       stop()
-      if (!moved) return onSelectSpace(null)
+      if (!moved) {
+        onSelectSpaces?.(NO_IDS)
+        return onSelectSpace(null)
+      }
+      if (mode === 'select') return selectIn(spanRect(start, toUnits(ev.clientX, ev.clientY)), ev.shiftKey)
       if (mode !== 'draw') return
       if (snapGrid) return fillCells(cellsIn(snapGrid, start, toUnits(ev.clientX, ev.clientY)))
       const rect = spanRect(start, toUnits(ev.clientX, ev.clientY))
@@ -311,11 +324,125 @@ export function SchematicEditor({
       stopDrag.current = null
       setDrawBox(null)
       setDrawCells(null)
+      setSelectBox(null)
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', stop)
     stopDrag.current = stop
+  }
+
+  /** Select tool: the active spaces whose middles are in `box` (added to the selection with Shift). */
+  function selectIn(box: DraftRect, add: boolean) {
+    const { draft: current, picked } = latest.current
+    const inside = current.spaces.filter((s) => {
+      const [cx, cy] = [s.rect.x + s.rect.w / 2, s.rect.y + s.rect.h / 2]
+      return !s.retired && cx >= box.x && cx <= box.x + box.w && cy >= box.y && cy <= box.y + box.h
+    })
+    const next = new Set(add ? picked : [])
+    if (add && selectedSpaceId) next.add(selectedSpaceId)
+    for (const s of inside) next.add(s.spaceId)
+    if (next.size === 0) return setNote('No spaces in that box')
+    onSelectSpace(null)
+    onSelectSpaces?.(next)
+    setNote(`${plural(next.size, 'space')} selected: drag one to move them all on the schematic; their photo outlines stay put`)
+  }
+
+  /** Shift+click: a space joins the selection or leaves it (the one selected alone joins too). */
+  function toggleSelected(spaceId: string) {
+    const next = new Set(selectedSpaceIds)
+    if (selectedSpaceId) next.add(selectedSpaceId)
+    if (next.has(spaceId)) next.delete(spaceId)
+    else next.add(spaceId)
+    onSelectSpace(null)
+    onSelectSpaces?.(next)
+  }
+
+  /**
+   * Commit a group move made on the schematic only: the spaces' outlines on the photos stay where they
+   * are. With snapping, by whole cells (named for their new cells); else by (dx, dy) units.
+   */
+  function commitGroup(moved: GroupMove | string, emit: SchematicEditorProps['onChange']) {
+    if (typeof moved === 'string') return setNote(moved)
+    if (moved.moved === 0) return
+    emitGrown(fitSchematic(moved.draft), emit)
+    const parts = [`Moved ${plural(moved.moved, 'space')} on the schematic`]
+    if (moved.renamed) parts.push(`renamed ${moved.renamed}`)
+    parts.push('their photo outlines stay where they are')
+    setNote(parts.join('; '))
+  }
+
+  /** Move the selected group by one cell (snapping on) or by `n` units, from the arrow keys. */
+  function nudgeGroup(step: [number, number], n: number) {
+    if (snapGrid) return commitGroup(moveGroupByCells(draft, snapGrid, selectedSpaceIds, step[1], step[0]), onChange)
+    commitGroup(moveGroupBy(draft, grid?.grid ?? null, selectedSpaceIds, step[0] * n, step[1] * n), onChange)
+  }
+
+  /** Drag one space of a selected group: every space in the group moves with it, on the schematic only. */
+  function startGroupDrag(e: ReactPointerEvent, space: DraftSpace) {
+    e.stopPropagation()
+    stopDrag.current?.()
+    const scale = unitsPerPixel()
+    const { clientX: x0, clientY: y0 } = e
+    let moved = false
+    const g = snapGrid
+    const fromCell = g ? cellAt(g, [space.rect.x + space.rect.w / 2, space.rect.y + space.rect.h / 2]) : null
+    // How far the group goes: by whole cells while snapping (the dragged space's cell to the one under it).
+    const delta = (ev: PointerEvent) => {
+      const [dx, dy] = turn([(ev.clientX - x0) * scale, (ev.clientY - y0) * scale], -turnBy, 0, 0)
+      if (!g || !fromCell) return { dx: Math.round(dx), dy: Math.round(dy), dRow: 0, dCol: 0 }
+      const to = cellAt(g, [space.rect.x + space.rect.w / 2 + dx, space.rect.y + space.rect.h / 2 + dy])
+      const [a, b] = [cellRect(g, fromCell), cellRect(g, to)]
+      return { dx: b.x - a.x, dy: b.y - a.y, dRow: to.row - fromCell.row, dCol: to.col - fromCell.col }
+    }
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_THRESHOLD_PX) return
+      moved = true
+      const { dx, dy } = delta(ev)
+      setGroupPreview({ dx, dy })
+    }
+    const onUp = (ev: PointerEvent) => {
+      stop()
+      if (!moved) return
+      const d = delta(ev)
+      const { draft: current, onChange: emit, picked, grid: gr } = latest.current
+      commitGroup(g ? moveGroupByCells(current, g, picked, d.dRow, d.dCol) : moveGroupBy(current, gr, picked, d.dx, d.dy), emit)
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', stop)
+      stopDrag.current = null
+      setGroupPreview(null)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', stop)
+    stopDrag.current = stop
+  }
+
+  /** Sync on or off for `ids` only (setSynced); nothing moves, and no other space changes. */
+  function onSync(ids: string[], on: boolean) {
+    const next = setSynced(draft, ids, on)
+    if (next === draft) return
+    onChange(next)
+    const one = ids.length === 1 ? draft.spaces.find((s) => s.spaceId === ids[0]) : null
+    const who = one ? one.label.trim() || 'this space' : plural(ids.length, 'space')
+    setNote(
+      on
+        ? `Sync on for ${who}: the schematic and the photo move together again from here`
+        : `Sync off for ${who}: move it on the schematic or the photo and the other stays put`,
+    )
+  }
+
+  /** Number rows from 1 (numberRowsFromOne): each section of rows starts in column 1; the photo stays. */
+  function onNumberFromOne() {
+    if (!grid) return
+    const result = numberRowsFromOne(draft, grid.grid)
+    if (result.moved === 0) return setNote('Every section of rows already starts at 01')
+    emitGrown(fitSchematic(result.draft))
+    const sections = result.sections.map((sec) => `${sec.rows} by ${-sec.by}`).join(', ')
+    setNote(`Numbered rows from 01: moved ${sections}; renamed ${result.renamed}. Photo outlines stay where they are.`)
   }
 
   /** Snapping on, a drawn box: one new space per free cell it covers, named for the cell. */
@@ -399,6 +526,10 @@ export function SchematicEditor({
   function startDrag(e: ReactPointerEvent, space: DraftSpace, mode: DragMode) {
     if (e.button !== 0) return
     e.stopPropagation()
+    if (mode === 'move' && e.shiftKey && onSelectSpaces && !space.retired) return toggleSelected(space.spaceId)
+    if (mode === 'move' && selectedSpaceIds.size > 1 && selectedSpaceIds.has(space.spaceId) && !space.retired && !e.altKey) {
+      return startGroupDrag(e, space)
+    }
     onSelectSpace(space.spaceId)
     if (space.retired) return
     stopDrag.current?.()
@@ -452,6 +583,10 @@ export function SchematicEditor({
   /** Arrow keys move the selected space by 1 unit, 10 with Shift; with snapping on, by one cell. */
   function onSvgKeyDown(e: ReactKeyboardEvent<SVGSVGElement>) {
     const step = ARROWS[e.key]
+    if (step && !selected && selectedSpaceIds.size > 0) {
+      e.preventDefault()
+      return nudgeGroup(step, e.shiftKey ? 10 : 1)
+    }
     if (!step || !selected || selected.retired) return
     e.preventDefault()
     if (snapGrid) {
@@ -552,7 +687,10 @@ export function SchematicEditor({
   function onEditorKeyDown(e: ReactKeyboardEvent<HTMLElement>) {
     const tag = (e.target as HTMLElement).tagName
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
-    if (e.key === 'Escape') return onSelectSpace(null)
+    if (e.key === 'Escape') {
+      onSelectSpaces?.(NO_IDS)
+      return onSelectSpace(null)
+    }
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return
     const key = e.key.toLowerCase()
     if (key === 'c' && selected && !selected.retired) {
@@ -633,6 +771,15 @@ export function SchematicEditor({
           <button type="button" className="button button--sm" aria-pressed={tool === 'draw'} onClick={() => setTool('draw')}>
             Draw space
           </button>
+          <button
+            type="button"
+            className="button button--sm"
+            aria-pressed={tool === 'select'}
+            onClick={() => setTool('select')}
+            title="Drag a box on the map to select the spaces in it (Shift adds to the selection), then drag one of them to move them all"
+          >
+            Select
+          </button>
         </span>
         <span className="schematic-tools" role="group" aria-label="Zoom">
           <button type="button" className="button button--sm" onClick={() => zoomAt(1 / ZOOM_STEP)} aria-label="Zoom out">
@@ -671,7 +818,15 @@ export function SchematicEditor({
           controls={grid}
           selected={selected && !selected.retired ? selected : null}
           onAlignAll={onAlignAll}
+          onNumberFromOne={onNumberFromOne}
           onStraighten={photoViewId ? onStraighten : null}
+        />
+      )}
+      {selectedSpaceIds.size > 0 && (
+        <GroupBar
+          spaces={draft.spaces.filter((s) => selectedSpaceIds.has(s.spaceId))}
+          onSync={onSync}
+          onClear={() => onSelectSpaces?.(NO_IDS)}
         />
       )}
       {rowOpen && (
@@ -708,7 +863,13 @@ export function SchematicEditor({
         {grid?.show && <GridLines grid={grid.grid} view={mapInView()} />}
         {draft.spaces.map((space) => {
           const id = space.spaceId
-          const { x, y, w, h } = preview?.spaceId === id ? preview.rect : space.rect
+          const inGroup = groupPreview && selectedSpaceIds.has(id) && !space.retired
+          const { x, y, w, h } =
+            preview?.spaceId === id
+              ? preview.rect
+              : inGroup
+                ? { ...space.rect, x: space.rect.x + groupPreview.dx, y: space.rect.y + groupPreview.dy }
+                : space.rect
           const dup = duplicates.has(id)
           const flagged = dup || issueIds.has(id)
           const text = describe(space, dup)
@@ -728,12 +889,14 @@ export function SchematicEditor({
                   ? `Outlined in ${outlineCount} other photo view${outlineCount === 1 ? '' : 's'}`
                   : 'Not outlined in any photo'
             : null
-          const title = [text, coverageText, ...messages].filter(Boolean).join('. ')
+          const syncText = space.unsynced && !space.retired ? 'Sync with the photo is off' : null
+          const title = [text, coverageText, syncText, ...messages].filter(Boolean).join('. ')
           const cls = [
             'schematic-space',
             (selectedSpaceId === id || selectedSpaceIds?.has(id)) && 'schematic-space--selected',
             hoveredSpaceId === id && 'schematic-space--hovered',
             space.retired && 'schematic-space--retired',
+            space.unsynced && !space.retired && 'schematic-space--unsynced',
             flagged && 'schematic-space--error',
           ]
             .filter(Boolean)
@@ -746,7 +909,7 @@ export function SchematicEditor({
               role="button"
               tabIndex={0}
               aria-label={coverageText ? `${text}, ${coverageText}` : text}
-              aria-pressed={selectedSpaceId === id}
+              aria-pressed={selectedSpaceId === id || selectedSpaceIds.has(id)}
               onPointerDown={(e) => startDrag(e, space, 'move')}
               onMouseEnter={() => onHoverSpace(id)}
               onMouseLeave={() => onHoverSpace(null)}
@@ -838,6 +1001,16 @@ export function SchematicEditor({
             />
           )
         })}
+        {selectBox && (
+          <rect
+            className="schematic-drawbox schematic-selectbox"
+            data-testid="schematic-selectbox"
+            x={selectBox.x}
+            y={selectBox.y}
+            width={selectBox.w}
+            height={selectBox.h}
+          />
+        )}
         {drawBox && (
           <rect
             className="schematic-drawbox"
@@ -916,6 +1089,18 @@ export function SchematicEditor({
                   ))}
                 </select>
               </label>
+              <label
+                className="schematic-check"
+                title="On: moving this space moves its outline on the photo, and the other way round. Off: each moves on its own, so you can line one up with the other. Only this space changes."
+              >
+                <input
+                  type="checkbox"
+                  checked={!selected.unsynced}
+                  onChange={(e) => onSync([selected.spaceId], e.target.checked)}
+                  data-testid="schematic-sync-toggle"
+                />
+                Sync with photo
+              </label>
               <button
                 type="button"
                 className="button"
@@ -952,6 +1137,8 @@ export function SchematicEditor({
           keys (Shift for 10 units). Esc clears the selection. Ctrl/Cmd+C and Ctrl/Cmd+V copy and paste a space
           (Ctrl/Cmd+D duplicates it); Alt/Option-drag drops a copy where you let go, snapped and named for its cell. Drag past the map edge to make room: the map grows.
           With Draw space on, drag a box on empty map to add a space; it gets a proposed outline on the photo.
+          With Select on, drag a box over spaces (or Shift+click them) and drag one to move the group, or use the
+          arrow keys: the group moves on the schematic only, and its photo outlines stay put.
           Ctrl/Cmd + scroll zooms; drag empty map (or use the middle button) to pan.
         </p>
       )}
@@ -1205,11 +1392,13 @@ function GridBar({
   controls,
   selected,
   onAlignAll,
+  onNumberFromOne,
   onStraighten,
 }: {
   controls: GridControls
   selected: DraftSpace | null
   onAlignAll: () => void
+  onNumberFromOne: () => void
   onStraighten: (() => void) | null
 }) {
   const sizes = gridSizes(controls.grid)
@@ -1246,6 +1435,14 @@ function GridBar({
       >
         Align all to grid
       </button>
+      <button
+        type="button"
+        className="button button--sm"
+        onClick={onNumberFromOne}
+        title="Move each section of rows (rows back to back) so its first space is in column 1, renamed for their cells. Photo outlines stay where they are."
+      >
+        Number rows from 1
+      </button>
       {onStraighten && (
         <button
           type="button"
@@ -1256,6 +1453,39 @@ function GridBar({
           Straighten from photo
         </button>
       )}
+    </div>
+  )
+}
+
+/** The spaces picked together (Select tool or Shift+click): how to move them, and sync on or off for them. */
+function GroupBar({
+  spaces,
+  onSync,
+  onClear,
+}: {
+  spaces: DraftSpace[]
+  onSync: (ids: string[], on: boolean) => void
+  onClear: () => void
+}) {
+  const active = spaces.filter((s) => !s.retired)
+  const ids = active.map((s) => s.spaceId)
+  const off = active.filter((s) => s.unsynced).length
+  return (
+    <div className="notice schematic-groupbar" role="group" aria-label="Selected spaces" data-testid="schematic-group">
+      <span>
+        {plural(active.length, 'space')} selected
+        {off > 0 ? ` (sync off for ${off})` : ''}. Drag one, or use the arrow keys, to move them all on the
+        schematic; their photo outlines stay put.
+      </span>{' '}
+      <button type="button" className="button button--sm" disabled={off === active.length} onClick={() => onSync(ids, false)}>
+        Sync off
+      </button>{' '}
+      <button type="button" className="button button--sm" disabled={off === 0} onClick={() => onSync(ids, true)}>
+        Sync on
+      </button>{' '}
+      <button type="button" className="button button--ghost button--sm" onClick={onClear}>
+        Clear selection
+      </button>
     </div>
   )
 }

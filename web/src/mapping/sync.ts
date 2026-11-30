@@ -164,8 +164,9 @@ function anchorOutlines(draft: DraftLayout, view: DraftViewpoint): [DraftSpace, 
     const outline = view.outlines[s.spaceId]
     const review = view.outlineReview?.[s.spaceId]
     const fromFit = review?.source === 'proposed' && review.evidence == null
-    // A cut-off stall's outline is the part in view only: its middle is not the space's middle.
-    if (s.retired || !outline || fromFit || cutByBorder(outline)) return []
+    // A cut-off stall's outline is the part in view only: its middle is not the space's middle. A space
+    // with sync off is being placed on one side by hand: its outline and rect may not match yet.
+    if (s.retired || s.unsynced || !outline || fromFit || cutByBorder(outline)) return []
     return [[s, outline]]
   })
 }
@@ -328,7 +329,7 @@ function onPhoto(pts: (Point | null)[]): Outline | null {
  * Otherwise each corner moves with the rect's edges (edgeCarry), carried through the view's photo <->
  * schematic map (fitted on `before`). An outline that would leave the photo or fold stays where it was,
  * except a proposal still waiting for review, which is dropped. `skipViewId` is left alone (the view the
- * change came from).
+ * change came from). A space with sync off (`unsynced`) keeps its outlines.
  */
 export function followRects(before: DraftLayout, after: DraftLayout, spaceIds: string[], skipViewId?: string): DraftLayout {
   let changed = false
@@ -345,7 +346,8 @@ export function followRects(before: DraftLayout, after: DraftLayout, spaceIds: s
     for (const id of ids) {
       const was = before.spaces.find((s) => s.spaceId === id)
       const now = after.spaces.find((s) => s.spaceId === id)
-      if (!was || !now || now.retired || sameRect(was.rect, now.rect)) continue
+      // Sync off: the schematic moves on its own; the photo outline stays where it is.
+      if (!was || !now || now.retired || now.unsynced || sameRect(was.rect, now.rect)) continue
       const moved = (() => {
         // Renamed for another cell: its outline goes where that cell is beside the row's others.
         // The others moving in this batch still have their old outlines: not markers to go by.
@@ -416,7 +418,8 @@ const r2 = (v: number) => Math.round(v * 100) / 100
  * views follow the rect. With a `grid`, landing in another cell renames the space for that cell; with
  * `snap` too, the rect only changes when the outline moved it into another cell, and then fills it.
  * `note` says what was renamed.
- * A first outline moves nothing: it says where the space is on the photo, not that it moved.
+ * A first outline moves nothing: it says where the space is on the photo, not that it moved. Nor does
+ * any outline of a space with sync off (`unsynced`).
  */
 export function followOutline(
   before: DraftLayout,
@@ -432,7 +435,8 @@ export function followOutline(
   const space = after.spaces.find((s) => s.spaceId === spaceId)
   const old = vBefore?.outlines[spaceId]
   const now = vAfter?.outlines[spaceId]
-  if (!vBefore || !vAfter || !old || !now || !space || space.retired) return unchanged
+  // Sync off: the outline moves on its own; the schematic stays where it is.
+  if (!vBefore || !vAfter || !old || !now || !space || space.retired || space.unsynced) return unchanged
   // Move or reshape is decided on the photo itself: through a perspective map, a plain move of an
   // outline changes its mapped size a little, which must not count as a resize.
   const [w0, h0] = photoSize(old)
@@ -702,4 +706,24 @@ export function copySpace(
 /** After `spaceIds` moved or resized (`before` -> `after`): their outlines follow, and the map grows to hold them. */
 export function afterRectChange(before: DraftLayout, after: DraftLayout, spaceIds: string[]): Grown {
   return fitSchematic(followRects(before, after, spaceIds))
+}
+
+/**
+ * Sync on or off for `spaceIds` only: with it off, a space moves on the schematic and on the photos
+ * independently (see `followRects`, `followOutline`), so one can be lined up with the other by hand.
+ * Nothing moves when it is switched, and no other space changes, so turning it back on for a space
+ * placed right keeps every other space and group where it is.
+ */
+export function setSynced(draft: DraftLayout, spaceIds: Iterable<string>, synced: boolean): DraftLayout {
+  const ids = new Set(spaceIds)
+  let changed = false
+  const spaces = draft.spaces.map((s) => {
+    if (!ids.has(s.spaceId) || Boolean(s.unsynced) === !synced) return s
+    changed = true
+    if (!synced) return { ...s, unsynced: true }
+    const rest = { ...s }
+    delete rest.unsynced
+    return rest
+  })
+  return changed ? { ...draft, spaces } : draft
 }

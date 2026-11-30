@@ -100,7 +100,8 @@ describe('mergeProposals', () => {
   })
 
   it('lays a new lot out on a clean grid: every stall in its label\'s cell, rows back to back, aisles kept', () => {
-    // Rows 0+1 back to back, a drive, then row 2 starting one stall in; one wide stall in row 0.
+    // Rows 0+1 back to back, a drive, then row 2 starting one stall in; one wide stall in row 0. Row 2
+    // is a section of its own, so it is numbered from its own first stall.
     const at = (row: number, col: number, x: number, y: number, w = 0.05): ProposedStall => ({
       ...stall(row, col),
       mapRect: { x, y, w, h: 0.1 },
@@ -111,7 +112,7 @@ describe('mergeProposals', () => {
       at(2, 0, 0.05, 0.35), at(2, 1, 0.1, 0.35),
     ]
     const { draft } = mergeProposals(emptyDraft(), 'V1', stalls)
-    expect(draft.spaces.map((s) => s.label)).toEqual(['A-01', 'A-02', 'A-03', 'B-01', 'B-02', 'C-02', 'C-03'])
+    expect(draft.spaces.map((s) => s.label)).toEqual(['A-01', 'A-02', 'A-03', 'B-01', 'B-02', 'C-01', 'C-02'])
     const g = fitGrid(draft.spaces)
     expect(g.aisles).toHaveLength(1)
     expect(g.aisles![0].row).toBe(2)
@@ -119,6 +120,20 @@ describe('mergeProposals', () => {
       const [row, num] = [s.label.charCodeAt(0) - 65, Number(s.label.slice(2))]
       expect(cellRect(g, { row, col: num - 1 })).toEqual(s.rect)
     }
+  })
+
+  it('numbers each section from 01 on a slanted photo, keeping a row offset from the one it backs onto', () => {
+    // Three sections, each a stall further down the photo than the last (a turned photo), and in the
+    // middle one row B starts one stall later than row A it backs onto.
+    const at = (row: number, col: number, x: number, y: number): ProposedStall => ({ ...stall(row, col), mapRect: { x, y, w: 0.05, h: 0.1 } })
+    const stalls = [
+      at(0, 0, 0, 0), at(0, 1, 0.05, 0),
+      at(1, 0, 0.05, 0.3), at(1, 1, 0.1, 0.3), at(1, 2, 0.15, 0.3),
+      at(2, 0, 0.1, 0.4), at(2, 1, 0.15, 0.4),
+      at(3, 0, 0.1, 0.7), at(3, 1, 0.15, 0.7),
+    ]
+    const { draft } = mergeProposals(emptyDraft(), 'V1', stalls)
+    expect(draft.spaces.map((s) => s.label)).toEqual(['A-01', 'A-02', 'B-01', 'B-02', 'B-03', 'C-02', 'C-03', 'D-01', 'D-02'])
   })
 
   it('caps the stall size on the map for a lot with few stalls', () => {

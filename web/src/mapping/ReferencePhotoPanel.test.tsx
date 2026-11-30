@@ -1067,6 +1067,17 @@ describe('ReferencePhotoPanel (US-08)', () => {
       expect(moved).toMatchObject({ label: 'A-05', rect: cellRect(grid, { row: 0, col: 4 }) })
     })
 
+    it('Sync with schematic off flags only the selected space and moves nothing', async () => {
+      const draft = syncedDraft()
+      const { onChange, user } = renderPanel({ draft, selectedSpaceId: 'sp_a02' })
+      await user.click(screen.getByTestId('photo-sync-toggle'))
+      const next: DraftLayout = onChange.mock.calls[0][0]
+      expect(next.spaces.filter((s) => s.unsynced).map((s) => s.spaceId)).toEqual(['sp_a02'])
+      expect(next.spaces.map((s) => s.rect)).toEqual(draft.spaces.map((s) => s.rect))
+      expect(next.viewpoints).toBe(draft.viewpoints)
+      expect(screen.getByText(/Sync off for A-02/)).toBeInTheDocument()
+    })
+
     it('with nothing selected, 4 clicks on empty photo add a new space', () => {
       const { onChange } = renderPanel({ draft: syncedDraft() })
       const svg = screen.getByTestId('photo-svg')

@@ -15,6 +15,7 @@ import {
   photoToSchematic,
   proposeOutlines,
   rectToOutline,
+  setSynced,
   followOutline,
   followRects,
   addSpacesInCells,
@@ -512,5 +513,51 @@ describe('map area growth', () => {
     const spaces = gridDraft().spaces
     expect(labelForRect(spaces, { x: 600, y: 250, w: 100, h: 100 })).toBe('B-05')
     expect(labelForRect(spaces, { x: 600, y: 450, w: 100, h: 100 })).toBe('C-01')
+  })
+})
+
+describe('sync off for one space', () => {
+  const moveRect = (d: DraftLayout, id: string, dx: number): DraftLayout => ({
+    ...d,
+    spaces: d.spaces.map((s) => (s.spaceId === id ? { ...s, rect: { ...s.rect, x: s.rect.x + dx } } : s)),
+  })
+
+  it('sets the flag on those spaces only, and takes it off again without moving anything', () => {
+    const draft = gridDraft()
+    const off = setSynced(draft, ['B-02'], false)
+    expect(off.spaces.filter((s) => s.unsynced).map((s) => s.spaceId)).toEqual(['B-02'])
+    expect(off.viewpoints).toBe(draft.viewpoints)
+    expect(setSynced(off, ['B-02'], false)).toBe(off)
+    const on = setSynced(off, ['B-02'], true)
+    expect(on.spaces).toEqual(draft.spaces)
+    expect('unsynced' in on.spaces.find((s) => s.spaceId === 'B-02')!).toBe(false)
+  })
+
+  it('a space moved on the schematic keeps its photo outline; the synced one beside it still follows', () => {
+    const draft = setSynced(gridDraft(), ['B-02'], false)
+    const after = moveRect(moveRect(draft, 'B-02', 110), 'B-03', 110)
+    const next = followRects(draft, after, ['B-02', 'B-03'])
+    const [was, now] = [draft.viewpoints[0].outlines, next.viewpoints[0].outlines]
+    expect(now['B-02']).toEqual(was['B-02'])
+    expect(now['B-03']).not.toEqual(was['B-03'])
+  })
+
+  it('an outline moved on the photo leaves the schematic where it is', () => {
+    const draft = setSynced(gridDraft(), ['B-02'], false)
+    const moved = outlineOf({ x: 480, y: 240, w: 100, h: 120 })
+    const after = { ...draft, viewpoints: [{ ...draft.viewpoints[0], outlines: { ...draft.viewpoints[0].outlines, 'B-02': moved } }] }
+    const res = followOutline(draft, after, 'V1', 'B-02', fitGrid(draft.spaces))
+    expect(res.draft).toBe(after)
+    expect(res.draft.spaces.find((s) => s.spaceId === 'B-02')).toEqual(draft.spaces.find((s) => s.spaceId === 'B-02'))
+  })
+
+  it('is left out of the photo <-> schematic fit while it is off, so lining it up by hand bends nothing', () => {
+    const draft = gridDraft()
+    // B-02 moved far on the schematic with sync off: the fit still maps the others where they are.
+    const loose = moveRect(setSynced(draft, ['B-02'], false), 'B-02', 500)
+    const m = photoToSchematic(loose, loose.viewpoints[0])!
+    const c = applyMat(m, outlineOf(draft.spaces.find((s) => s.spaceId === 'A-03')!.rect)[0])!
+    expect(c[0]).toBeCloseTo(260, 0)
+    expect(c[1]).toBeCloseTo(40, 0)
   })
 })
