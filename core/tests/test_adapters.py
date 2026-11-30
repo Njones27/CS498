@@ -710,9 +710,23 @@ def test_get_lot_state_dynamo_single_query(aws_creds):
         stub.add_response(
             "query",
             {"Items": [raw_status, raw_closure, raw_override]},
+            {
+                "TableName": AWS_SETTINGS.table_name,
+                "KeyConditionExpression": ANY,
+                "FilterExpression": ANY,
+                "ConsistentRead": True,
+            },
         )
         state = repo.get_lot_state("L")
         stub.assert_no_pending_responses()
+    # Check the compiled FilterExpression does not reference primary-key attributes (PK/SK).
+    from boto3.dynamodb.conditions import Attr, ConditionExpressionBuilder
+
+    expr = ConditionExpressionBuilder().build_expression(
+        Attr(aws.TYPE_ATTR).is_in(["SpaceStatus", "Closure", "StateOverride"])
+    )
+    assert "PK" not in expr.attribute_name_placeholders.values()
+    assert "SK" not in expr.attribute_name_placeholders.values()
     assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
     assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"

@@ -743,10 +743,10 @@ class DynamoRepository:
         items: list[dict[str, Any]] = []
         kwargs: dict[str, Any] = {
             "KeyConditionExpression": Key(k.PK).eq(k.lot_pk(lot_id)),
-            "FilterExpression": (
-                Attr(k.SK).begins_with("STATUS#")
-                | Attr(k.SK).begins_with("CLOSURE#")
-                | Attr(k.SK).begins_with("OVERRIDE#")
+            # DynamoDB forbids primary-key attributes (PK/SK) inside FilterExpression; filter on
+            # the non-key entityType attribute written by model_to_item instead.
+            "FilterExpression": Attr(TYPE_ATTR).is_in(
+                [SpaceStatus.__name__, Closure.__name__, StateOverride.__name__]
             ),
             "ConsistentRead": True,
         }
