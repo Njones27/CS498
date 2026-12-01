@@ -1,7 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deferred } from '../test/helpers'
 import { useFetch } from './useFetch'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('useFetch', () => {
   it("drops the previous key's data as soon as the key changes", async () => {
@@ -52,5 +56,34 @@ describe('useFetch', () => {
       { key: 'a', fresh: true },
       { key: 'b', fresh: false },
     ])
+  })
+
+  it('updates data when the service worker broadcasts SW_API_REVALIDATED for swPath', async () => {
+    const sw = new EventTarget()
+    vi.stubGlobal('navigator', { ...navigator, serviceWorker: sw })
+
+    const { result } = renderHook(() => useFetch(() => Promise.resolve('cached'), 'lots', '/lots'))
+    await act(async () => {})
+    expect(result.current.data).toBe('cached')
+
+    // Unrelated path is ignored
+    act(() => {
+      sw.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'SW_API_REVALIDATED', pathname: '/api/lots/other/status', data: 'ignored' },
+        }),
+      )
+    })
+    expect(result.current.data).toBe('cached')
+
+    // Matching path updates data in place
+    act(() => {
+      sw.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'SW_API_REVALIDATED', pathname: '/api/lots', data: 'fresh' },
+        }),
+      )
+    })
+    expect(result.current.data).toBe('fresh')
   })
 })

@@ -7,11 +7,11 @@ from datetime import datetime
 
 from fastapi import APIRouter, Query
 from parking_core import keys
-from parking_core.images import IMMUTABLE_CACHE_CONTROL
+from parking_core.images import IMMUTABLE_CACHE_CONTROL, make_display_image
 from parking_core.models import CarBox, JobStatus, Snapshot, effective_status
-from parking_core.settings import Adapters
+from parking_core.settings import Adapters, Settings
 
-from ..deps import AdaptersDep, AdminDep, NowDep, error
+from ..deps import AdaptersDep, AdminDep, NowDep, SettingsDep, error
 from ..jobs import enqueue_job
 from ..schemas import CarBoxOut, ErrorResponse, ObservationOut, SnapshotDetail, SnapshotOut
 
@@ -73,7 +73,11 @@ def list_snapshots(
     summary="One snapshot with its observations, car detections and a photo URL",
 )
 def get_snapshot(
-    image_id: str, admin: AdminDep, adapters: AdaptersDep, now: NowDep
+    image_id: str,
+    admin: AdminDep,
+    adapters: AdaptersDep,
+    settings: SettingsDep,
+    now: NowDep,
 ) -> SnapshotDetail:
     repo = adapters.repository
     snap = repo.get_snapshot(image_id)
@@ -90,30 +94,76 @@ def get_snapshot(
         )
         for o in repo.list_observations(image_id)
     ]
+    url, width, height = snapshot_photo(adapters, settings, snap)
     return SnapshotDetail(
         **snapshot_out(snap, now),
         observations=observations,
         detections=[car_box_out(b) for b in repo.get_detections(image_id)],
-        photo_url=photo_url(adapters, snap),
-        width=snap.image_width,
-        height=snap.image_height,
+        photo_url=url,
+        width=width,
+        height=height,
     )
 
 
-def photo_url(adapters: Adapters, snap: Snapshot) -> str | None:
-    """Presigned GET for the display-size photo (or original fallback), or None when missing:
-    the photo is optional on the detail page, so a storage hiccup must not fail the request."""
+def snapshot_photo(
+    adapters: Adapters, settings: Settings, snap: Snapshot
+) -> tuple[str | None, int | None, int | None]:
+    """Presigned GET for the display-size photo (creating it lazily on first view when the
+    original is decodable) and the original pixel dimensions, or (None, ...) when unavailable."""
     store = adapters.object_store
+    width, height = snap.image_width, snap.image_height
     try:
         display_key = keys.display_image_key(snap.s3_key)
         if store.exists(display_key):
-            return store.presign_get(display_key, cache_control=IMMUTABLE_CACHE_CONTROL)
-        if store.exists(snap.s3_key):
-            return store.presign_get(snap.s3_key, cache_control=IMMUTABLE_CACHE_CONTROL)
-        return None
+            return (
+                store.presign_get(display_key, cache_control=IMMUTABLE_CACHE_CONTROL),
+                width,
+                height,
+            )
+        if not store.exists(snap.s3_key):
+            return None, width, height
+        info = store.head(snap.s3_key)
+        if info is not None and info.size_bytes <= settings.max_upload_bytes:
+            display = make_display_image(store.get(snap.s3_key))
+            if display is not None:
+                if width is None or height is None:
+                    width, height = display.original_width, display.original_height
+                    try:
+                        adapters.repository.transition_job(
+                            snap.image_id,
+                            {snap.job_status},
+                            snap.job_status,
+                            image_width=width,
+                            image_height=height,
+                        )
+                    except Exception:
+                        log.warning(
+                            "Could not persist dimensions for snapshot %s",
+                            snap.image_id,
+                            exc_info=True,
+                        )
+                try:
+                    store.put(
+                        display_key,
+                        display.data,
+                        display.content_type,
+                        cache_control=IMMUTABLE_CACHE_CONTROL,
+                    )
+                    return (
+                        store.presign_get(display_key, cache_control=IMMUTABLE_CACHE_CONTROL),
+                        width,
+                        height,
+                    )
+                except Exception:
+                    log.warning(
+                        "Could not write display copy for snapshot %s",
+                        snap.image_id,
+                        exc_info=True,
+                    )
+        return store.presign_get(snap.s3_key, cache_control=IMMUTABLE_CACHE_CONTROL), width, height
     except Exception:
         log.warning("Photo URL unavailable for snapshot %s", snap.image_id, exc_info=True)
-        return None
+        return None, width, height
 
 
 def car_box_out(box: CarBox) -> CarBoxOut:

@@ -24,6 +24,7 @@ export function LotMapPage() {
   const status = useFetch(
     (opts) => api.get<LotStatusOut>(`${path}/status`, opts?.fresh ? { 'X-Fresh': '1' } : undefined),
     `${path}/status`,
+    `${path}/status`,
   )
   const [selectedId, setSelectedId] = useState<string | null>(null)
 

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import io
 
-from parking_core.images import DISPLAY_CONTENT_TYPE, DISPLAY_MAX_SIDE, make_display_image
+from parking_core.images import (
+    DISPLAY_CONTENT_TYPE,
+    DISPLAY_MAX_SIDE,
+    image_dimensions,
+    make_display_image,
+)
 from parking_core.keys import display_image_key
 from PIL import Image
 
@@ -65,3 +70,9 @@ def test_make_display_image_applies_exif_orientation():
 
 def test_make_display_image_returns_none_on_invalid_bytes():
     assert make_display_image(b"not an image") is None
+
+
+def test_image_dimensions_reads_header_and_exif_orientation():
+    assert image_dimensions(_jpeg_bytes(4000, 3000)) == (4000, 3000)
+    assert image_dimensions(_jpeg_bytes(3200, 2400, orientation=6)) == (2400, 3200)
+    assert image_dimensions(b"not an image") is None

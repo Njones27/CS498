@@ -10,9 +10,9 @@ from datetime import datetime
 from typing import Literal
 
 from parking_core.errors import NotPublishedError, PermanentJobError
-from parking_core.images import IMMUTABLE_CACHE_CONTROL, make_display_image
+from parking_core.images import image_dimensions
 from parking_core.interfaces import Aligner, SpaceScorer
-from parking_core.keys import display_image_key, layout_snapshot_key
+from parking_core.keys import layout_snapshot_key
 from parking_core.models import (
     CarBox,
     Cutoffs,
@@ -213,21 +213,9 @@ def _run(
     except KeyError as exc:
         raise PermanentJobError("Photo missing from storage") from exc
 
-    image_size_px: tuple[int, int] | None = None
-    display = make_display_image(image)
-    if display is not None:
-        image_size_px = (display.original_width, display.original_height)
-        dkey = display_image_key(snapshot.s3_key)
-        try:
-            if not adapters.object_store.exists(dkey):
-                adapters.object_store.put(
-                    dkey,
-                    display.data,
-                    display.content_type,
-                    cache_control=IMMUTABLE_CACHE_CONTROL,
-                )
-        except Exception:
-            log.warning("Could not write display copy for snapshot %s", image_id, exc_info=True)
+    # Worker is S3 read-only; record upright original dimensions from headers only, and let the
+    # API create the browser-sized display copy lazily when the snapshot is viewed.
+    image_size_px = image_dimensions(image)
 
     outlines = aligner.align(image, viewpoint)  # AlignmentError is a PermanentJobError
     # A stall the reference photo cuts off is outlined only up to the border: never wholly in

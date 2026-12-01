@@ -97,9 +97,22 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.open(API_CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(request.url)
-        const revalidate = fetch(request).then((response) => {
+        const revalidate = fetch(request).then(async (response) => {
           if (response.ok) {
-            cache.put(request.url, response.clone())
+            await cache.put(request.url, response.clone())
+            if (cached) {
+              const data = await response.clone().json().catch(() => null)
+              if (data !== null) {
+                const clients = await self.clients.matchAll({ type: 'window' })
+                for (const client of clients) {
+                  client.postMessage({
+                    type: 'SW_API_REVALIDATED',
+                    pathname: url.pathname,
+                    data,
+                  })
+                }
+              }
+            }
           }
           return response
         })

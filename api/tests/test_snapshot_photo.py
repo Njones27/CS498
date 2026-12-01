@@ -183,3 +183,64 @@ def test_detail_falls_back_to_original_when_no_display_copy(client, admin_header
     assert not detail["photoUrl"].endswith(".display.webp")
     assert detail["width"] is None
     assert detail["height"] is None
+
+
+def test_detail_lazily_creates_display_copy_and_backfills_dimensions_for_old_snapshot(
+    client, admin_headers, adapters
+):
+    import hashlib
+    import io
+
+    from parking_core import keys
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), color=(40, 100, 160)).save(buf, format="JPEG")
+    real_bytes = buf.getvalue()
+    sha = hashlib.sha256(real_bytes).hexdigest()
+
+    image_id = upload(client, admin_headers, data=real_bytes, sha=sha)
+    assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
+    complete(adapters, image_id)  # simulates an older snapshot with image_width/height = None
+
+    snap = adapters.repository.get_snapshot(image_id)
+    assert snap is not None and snap.image_width is None
+    disp_key = keys.display_image_key(snap.s3_key)
+    assert not adapters.object_store.exists(disp_key)
+
+    first = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()
+    assert first["photoUrl"] == f"/api/_test/objects/{disp_key}"
+    assert (first["width"], first["height"]) == (3000, 2000)
+    assert adapters.object_store.exists(disp_key)
+
+    # Subsequent requests keep returning the display copy and backfilled original dimensions.
+    second = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()
+    assert second["photoUrl"] == f"/api/_test/objects/{disp_key}"
+    assert (second["width"], second["height"]) == (3000, 2000)
+
+
+def test_detail_falls_back_to_original_if_display_put_fails(
+    client, admin_headers, adapters, monkeypatch
+):
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), color=(40, 100, 160)).save(buf, format="JPEG")
+    real_bytes = buf.getvalue()
+    sha = hashlib.sha256(real_bytes).hexdigest()
+
+    image_id = upload(client, admin_headers, data=real_bytes, sha=sha)
+    assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
+    complete(adapters, image_id)
+
+    def broken_put(*args, **kwargs):
+        raise RuntimeError("S3 put failed")
+
+    monkeypatch.setattr(adapters.object_store, "put", broken_put)
+    detail = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()
+    assert detail["photoUrl"].startswith("/api/_test/objects/raw/test-lot/V1/")
+    assert not detail["photoUrl"].endswith(".display.webp")
+    assert (detail["width"], detail["height"]) == (3000, 2000)

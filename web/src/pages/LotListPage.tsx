@@ -13,6 +13,7 @@ export function LotListPage() {
   const { data, error, loading, fetchedAt, reload } = useFetch(
     (opts) => api.get<LotListItem[]>('/lots', opts?.fresh ? { 'X-Fresh': '1' } : undefined),
     'lots',
+    '/lots',
   )
 
   return (

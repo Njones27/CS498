@@ -11,6 +11,20 @@ DISPLAY_MAX_SIDE = 2048
 DISPLAY_QUALITY = 80
 DISPLAY_CONTENT_TYPE = "image/webp"
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+_QUARTER_TURNS = frozenset({5, 6, 7, 8})
+
+
+def image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read upright ``(width, height)`` from image headers without decoding pixel data."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            w, h = img.size
+            if w <= 0 or h <= 0:
+                return None
+            orientation = img.getexif().get(0x0112, 1)
+            return (h, w) if orientation in _QUARTER_TURNS else (w, h)
+    except (OSError, UnidentifiedImageError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
