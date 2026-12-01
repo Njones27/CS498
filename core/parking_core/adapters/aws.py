@@ -597,14 +597,27 @@ class DynamoRepository:
         item = self._get(k.image_pk(image_id), k.META)
         return item_to_model(item, Snapshot) if item else None
 
-    def list_snapshots(self, lot_id: str, limit: int = 50) -> list[Snapshot]:
-        resp = self._table.query(
-            IndexName=k.GSI1,
-            KeyConditionExpression=Key(k.GSI1PK).eq(k.lot_pk(lot_id)),
-            ScanIndexForward=False,
-            Limit=limit,
-        )
-        return [item_to_model(i, Snapshot) for i in resp.get("Items", [])]
+    def list_snapshots(self, lot_id: str, limit: int | None = 50) -> list[Snapshot]:
+        if limit is not None and limit <= 0:
+            return []
+        items: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {
+            "IndexName": k.GSI1,
+            "KeyConditionExpression": Key(k.GSI1PK).eq(k.lot_pk(lot_id)),
+            "ScanIndexForward": False,
+        }
+        while True:
+            if limit is not None:
+                remaining = limit - len(items)
+                if remaining <= 0:
+                    break
+                kwargs["Limit"] = remaining
+            resp = self._table.query(**kwargs)
+            items.extend(resp.get("Items", []))
+            if "LastEvaluatedKey" not in resp or (limit is not None and len(items) >= limit):
+                break
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        return [item_to_model(i, Snapshot) for i in items[:limit]]
 
     def get_latest_snapshot(self, lot_id: str) -> Snapshot | None:
         items = self.list_snapshots(lot_id, limit=1)
