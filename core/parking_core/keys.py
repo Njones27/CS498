@@ -51,13 +51,20 @@ def proposal_sk(view_id: str) -> str:
     return f"PROPOSAL#{view_id}"
 
 
+def utc_isoformat(value: datetime) -> str:
+    """Fixed-width UTC timestamp without a zone suffix. Naive values already represent UTC."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat(timespec="microseconds").removesuffix("+00:00")
+
+
 def gsi1_snapshot(lot_id: str, capture_time: datetime, image_id: str) -> tuple[str, str]:
     """GSI1 keys for an IMG#/META item so snapshots list newest capture first per lot.
 
     The sort key is a fixed-width UTC ISO timestamp with the image id as tie-break, so two
     photos captured in the same second never collide.
     """
-    utc = capture_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    utc = utc_isoformat(capture_time)
     return lot_pk(lot_id), f"{utc}#{image_id}"
 
 
