@@ -52,14 +52,11 @@ export class ApiStack extends BaseStack {
         this.handler.addToRolePolicy(tableReadWrite(this));
         // readWrite: publishing a layout stores its snapshot, and presigned PUT URLs carry this role's rights.
         for (const statement of photoBucketAccess(this, 'readWrite')) this.handler.addToRolePolicy(statement);
-        // A new reference photo replaces the old one, which is deleted unless a published layout still uses it.
-        this.handler.addToRolePolicy(
-            new iam.PolicyStatement({
-                sid: 'DeleteReplacedReferencePhotos',
-                actions: ['s3:DeleteObject'],
-                resources: [`arn:${this.partition}:s3:::${this.getParameter('PhotoBucketName')}/reference/*`],
-            }),
-        );
+        this.handler.addToRolePolicy(new iam.PolicyStatement({
+            sid: 'DeleteSupersededDraftContents',
+            actions: ['s3:DeleteObject'],
+            resources: [`arn:${this.partition}:s3:::${this.getParameter('PhotoBucketName')}/layouts/drafts/*`],
+        }));
         this.handler.addToRolePolicy(
             new iam.PolicyStatement({ sid: 'EnqueueJobs', actions: ['sqs:SendMessage'], resources: [this.getParameter('JobQueueArn')] }),
         );

@@ -1,14 +1,4 @@
-"""Admin draft layout: load and save the editable copy of a lot's layout (brief §4.1).
-
-Saves are not one transaction. The draft meta is written first, as a conditional write on
-`revision` that claims the save, and the spaces and viewpoints after it. A save that loses the
-race writes nothing, so a publish (which claims the same way) can never include the items of a
-save that reported 409. A save that fails after its claim leaves the revision advanced: that
-window's next save is stale, and a reload shows what was stored. Known gap: a window that
-loads the draft between a save's claim and its item writes sees the new revision with some
-old items, and could publish that mix. It needs a load within milliseconds of a save, by
-another admin.
-"""
+"""Admin draft layout: load and save the editable copy of a lot's layout (brief §4.1)."""
 
 from __future__ import annotations
 
@@ -24,7 +14,6 @@ from parking_core.layouts import (
     ValidationFailedError,
     ValidationReport,
     current_published,
-    ensure_draft_meta,
     list_versions,
     load_draft,
     publish_draft,
@@ -33,6 +22,7 @@ from parking_core.layouts import (
     validate_draft,
 )
 from parking_core.models import (
+    DraftContents,
     DraftMeta,
     LayoutVersion,
     Lot,
@@ -57,6 +47,7 @@ from ..layout_schemas import (
     OutlineReviewOut,
     PublishRequest,
     ReferenceImageOut,
+    StaleRevisionResponse,
     ValidationFailedResponse,
 )
 from ..schemas import ErrorResponse
@@ -143,18 +134,29 @@ def _require_lot(adapters: AdaptersDep, lot_id: str) -> Lot:
     return lot
 
 
+def _load_admin_draft(adapters, lot_id, now):
+    try:
+        return load_draft(adapters.repository, _require_lot(adapters, lot_id), now)
+    except SnapshotMissingError:
+        raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
+    except StaleRevisionError:
+        raise error(409, "stale_revision", STALE_MESSAGE) from None
+
+
 @router.get(
     "/draft",
     response_model=DraftLayout,
-    responses={**_AUTH, 404: {"model": ErrorResponse}},
+    responses={
+        **_AUTH,
+        404: {"model": ErrorResponse},
+        409: {"model": StaleRevisionResponse},
+        500: {"model": ErrorResponse, "description": "snapshot_missing"},
+    },
     summary="The lot's editable draft layout",
 )
 def get_draft(lot_id: str, admin: AdminDep, adapters: AdaptersDep, now: NowDep) -> DraftLayout:
-    repo = adapters.repository
-    meta = ensure_draft_meta(repo, _require_lot(adapters, lot_id), now)
-    return draft_out(
-        meta, repo.list_spaces(lot_id), repo.list_viewpoints(lot_id), adapters.object_store
-    )
+    draft = _load_admin_draft(adapters, lot_id, now)
+    return draft_out(draft.meta, draft.spaces, draft.viewpoints, adapters.object_store)
 
 
 @router.put(
@@ -176,73 +178,74 @@ def put_draft(
     lot_id: str, body: DraftLayoutUpdate, admin: AdminDep, adapters: AdaptersDep, now: NowDep
 ) -> DraftLayout:
     repo, store = adapters.repository, adapters.object_store
-    meta = ensure_draft_meta(repo, _require_lot(adapters, lot_id), now)
-    if body.revision != meta.revision:
-        raise error(409, "stale_revision", STALE_MESSAGE)
+    for _ in range(5):
+        draft = _load_admin_draft(adapters, lot_id, now)
+        meta = draft.meta
+        if body.revision != meta.revision:
+            raise error(409, "stale_revision", STALE_MESSAGE)
 
-    stored_spaces = {s.space_id for s in repo.list_spaces(lot_id)}
-    removed = stored_spaces - {s.space_id for s in body.spaces}
-    try:
-        locked = sorted(removed & published_space_ids(repo, store, lot_id)) if removed else []
-    except SnapshotMissingError:
-        raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
-    if locked:
-        raise error(
-            422,
-            "cannot_delete_published_space",
-            f"Published spaces can't be deleted. Retire them instead: {', '.join(locked)}",
-            spaceIds=locked,
-        )
-    stored_views = {v.view_id: v for v in repo.list_viewpoints(lot_id)}
-    missing_views = sorted(set(stored_views) - {v.view_id for v in body.viewpoints})
-    if missing_views:
-        raise error(
-            422, "validation_error", f"Viewpoints can't be removed: {', '.join(missing_views)}"
-        )
+        stored_spaces = {s.space_id for s in draft.spaces}
+        removed = stored_spaces - {s.space_id for s in body.spaces}
+        try:
+            locked = sorted(removed & published_space_ids(repo, store, lot_id)) if removed else []
+        except SnapshotMissingError:
+            raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
+        if locked:
+            raise error(
+                422,
+                "cannot_delete_published_space",
+                f"Published spaces can't be deleted. Retire them instead: {', '.join(locked)}",
+                spaceIds=locked,
+            )
+        stored_views = {v.view_id: v for v in draft.viewpoints}
+        missing_views = sorted(set(stored_views) - {v.view_id for v in body.viewpoints})
+        if missing_views:
+            raise error(
+                422, "validation_error", f"Viewpoints can't be removed: {', '.join(missing_views)}"
+            )
 
-    saved = _saved_meta(meta, body.schematic, admin.email, now)
-    if not repo.put_draft_meta(saved, expected_revision=meta.revision):
-        raise error(409, "stale_revision", STALE_MESSAGE)
-    repo.put_spaces(
-        ParkingSpace(
-            lot_id=lot_id,
-            space_id=s.space_id,
-            label=s.label,
-            space_type=s.type,
-            rect=Rect(x=s.rect.x, y=s.rect.y, w=s.rect.w, h=s.rect.h),
-            retired=s.retired,
-            skew_deg=s.skew_deg or None,
-            unsynced=s.unsynced,
-        )
-        for s in body.spaces
-    )
-    for v in body.viewpoints:
-        edits = {
-            "name": v.name,
-            "outlines": v.outlines,
-            "outline_review": {
-                sid: OutlineReview(
-                    source=r.source, status=r.status, evidence=r.evidence, new_space=r.new_space
-                )
-                for sid, r in v.outline_review.items()
-            },
-        }
-        # A client that doesn't send the list (an editor tab from before it existed) keeps it.
-        if "rejected_stalls" in v.model_fields_set:
-            edits["rejected_stalls"] = v.rejected_stalls
-        for name in ("crop", "keep_crop"):
-            if name in v.model_fields_set:
-                edits[name] = getattr(v, name)
-        # Write only what the body carries. The reference image fields (set only by the reference
-        # photo endpoints, possibly while this save runs) and the camera fields stay as stored.
-        if v.view_id in stored_views and repo.update_viewpoint(lot_id, v.view_id, **edits):
-            continue
-        repo.put_viewpoint(
-            Viewpoint.model_validate({"lot_id": lot_id, "view_id": v.view_id, **edits})
-        )
-    for space_id in removed:
-        repo.delete_space(lot_id, space_id)
-    return draft_out(saved, repo.list_spaces(lot_id), repo.list_viewpoints(lot_id), store)
+        saved = _saved_meta(meta, body.schematic, admin.email, now)
+        spaces = [
+            ParkingSpace(
+                lot_id=lot_id,
+                space_id=s.space_id,
+                label=s.label,
+                space_type=s.type,
+                rect=Rect(x=s.rect.x, y=s.rect.y, w=s.rect.w, h=s.rect.h),
+                retired=s.retired,
+                skew_deg=s.skew_deg or None,
+                unsynced=s.unsynced,
+            )
+            for s in body.spaces
+        ]
+        viewpoints = []
+        for v in body.viewpoints:
+            edits = {
+                "name": v.name,
+                "outlines": v.outlines,
+                "outline_review": {
+                    sid: OutlineReview(
+                        source=r.source, status=r.status, evidence=r.evidence, new_space=r.new_space
+                    )
+                    for sid, r in v.outline_review.items()
+                },
+            }
+            # A client that doesn't send the list (an editor tab from before it existed) keeps it.
+            if "rejected_stalls" in v.model_fields_set:
+                edits["rejected_stalls"] = v.rejected_stalls
+            for name in ("crop", "keep_crop"):
+                if name in v.model_fields_set:
+                    edits[name] = getattr(v, name)
+            current = stored_views.get(v.view_id)
+            fields = (
+                current.model_dump(by_alias=False)
+                if current
+                else {"lot_id": lot_id, "view_id": v.view_id}
+            )
+            viewpoints.append(Viewpoint.model_validate(fields | edits))
+        if repo.replace_draft(saved, DraftContents(spaces=spaces, viewpoints=viewpoints), meta):
+            return draft_out(saved, spaces, viewpoints, store)
+    raise error(409, "stale_revision", STALE_MESSAGE)
 
 
 def _saved_meta(meta: DraftMeta, schematic: DraftSchematic, email: str, now: datetime) -> DraftMeta:
@@ -270,13 +273,21 @@ def _version_out(v: LayoutVersion) -> LayoutVersionOut:
 @router.post(
     "/draft/validate",
     response_model=ValidationReport,
-    responses={**_AUTH, 404: {"model": ErrorResponse}},
+    responses={
+        **_AUTH,
+        404: {"model": ErrorResponse},
+        409: {"model": StaleRevisionResponse},
+        500: {"model": ErrorResponse, "description": "snapshot_missing"},
+    },
     summary="Check the saved draft for errors and warnings, compared with the published layout",
 )
 def validate(lot_id: str, admin: AdminDep, adapters: AdaptersDep, now: NowDep) -> ValidationReport:
     repo = adapters.repository
-    draft = load_draft(repo, _require_lot(adapters, lot_id), now)
-    return validate_draft(draft, current_published(repo, lot_id))
+    draft = _load_admin_draft(adapters, lot_id, now)
+    try:
+        return validate_draft(draft, current_published(repo, lot_id))
+    except SnapshotMissingError:
+        raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
 
 
 @router.post(
@@ -287,9 +298,10 @@ def validate(lot_id: str, admin: AdminDep, adapters: AdaptersDep, now: NowDep) -
         **_AUTH,
         404: {"model": ErrorResponse},
         409: {
-            "model": ValidationFailedResponse,
+            "model": ValidationFailedResponse | StaleRevisionResponse,
             "description": "validation_failed (with the report) or stale_revision",
         },
+        500: {"model": ErrorResponse, "description": "snapshot_missing"},
     },
     summary="Validate the saved draft and publish it as the next version",
 )
@@ -301,6 +313,8 @@ def publish(
         version = publish_draft(
             adapters.repository, adapters.object_store, lot, body.revision, admin.email, now
         )
+    except SnapshotMissingError:
+        raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
     except StaleRevisionError:
         raise error(409, "stale_revision", STALE_MESSAGE) from None
     except ValidationFailedError as exc:

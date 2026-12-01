@@ -536,7 +536,7 @@ export interface components {
         ClosureCreate: {
             /**
              * Endsat
-             * @description Null for an open-ended closure; must be after startsAt
+             * @description Null for an open-ended closure; must be after startsAt and the current time
              */
             endsAt?: string | null;
             reason: components["schemas"]["ClosureReason"];
@@ -1533,6 +1533,33 @@ export interface components {
          * @enum {string}
          */
         SpaceType: "STANDARD" | "ADA" | "EV";
+        /** StaleRevisionResponse */
+        StaleRevisionResponse: {
+            /**
+             * Details
+             * @description Pydantic error list on 422 validation_error
+             */
+            details?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Error
+             * @constant
+             */
+            error: "stale_revision";
+            /** Message */
+            message: string;
+            /**
+             * Originalimageid
+             * @description Set on 409 duplicate
+             */
+            originalImageId?: string | null;
+            /**
+             * Uploadedat
+             * @description Set on 409 duplicate
+             */
+            uploadedAt?: string | null;
+        };
         /** StatusCounts */
         StatusCounts: {
             /** Closed */
@@ -1602,9 +1629,9 @@ export interface components {
             }[] | null;
             /**
              * Error
-             * @description Machine-readable code, e.g. duplicate, session_expired
+             * @constant
              */
-            error: string;
+            error: "validation_failed";
             /** Message */
             message: string;
             /**
@@ -2084,8 +2111,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaleRevisionResponse"];
+                };
+            };
             /** @description validation_error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description snapshot_missing */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2226,8 +2271,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaleRevisionResponse"];
+                };
+            };
             /** @description validation_error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description snapshot_missing */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2296,11 +2359,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ValidationFailedResponse"];
+                    "application/json": components["schemas"]["ValidationFailedResponse"] | components["schemas"]["StaleRevisionResponse"];
                 };
             };
             /** @description validation_error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description snapshot_missing */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2767,7 +2839,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description no_reference_photo | proposal_running */
+            /** @description no_reference_photo | proposal_running | photo_changed | proposal_conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2906,7 +2978,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description missing_object: file was never uploaded | hash_mismatch | too_large: the stored file is over the size limit | unsupported_type: the stored file is not a readable JPEG or PNG */
+            /** @description missing_object: file was never uploaded | hash_mismatch | too_large: the stored file is over the size limit | unsupported_type: the stored file is not a readable JPEG or PNG | stale_revision */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2917,6 +2989,15 @@ export interface operations {
             };
             /** @description validation_error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description snapshot_missing */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

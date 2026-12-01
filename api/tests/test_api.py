@@ -158,7 +158,7 @@ def test_lots_summary_with_statuses(client, adapters):
 def test_unloadable_snapshot_counts_as_unpublished(client, adapters, caplog):
     # A snapshot that no longer loads (here a null schematic width) must not fail GET /lots
     # for every driver: that lot is left out, and the error is logged.
-    key = layout_snapshot_key("test-lot", 1)
+    key = adapters.repository.get_layout_version("test-lot", 1).snapshot_key
     data = json.loads(adapters.object_store.get(key))
     data["schematic"]["width"] = None
     adapters.object_store.put(key, json.dumps(data).encode(), "application/json")

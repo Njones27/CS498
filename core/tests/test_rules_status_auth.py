@@ -289,3 +289,12 @@ def test_build_status_processing_sees_past_a_newer_unfinished_photo():
     for newer in (JobStatus.FAILED, JobStatus.UPLOAD_PENDING):
         out = build_status(make_lot(), make_layout(1), older, [], [snap(newer), queued], NOW)
         assert out["processing"] is True
+
+
+def test_blank_email_is_invalid_even_if_a_subject_is_present():
+    token = jwt.encode(
+        {"email": "", "sub": "a@x.edu", "exp": datetime.now(UTC) + timedelta(hours=1)},
+        SECRET,
+        algorithm="HS256",
+    )
+    assert HS256Verifier(SECRET).verify(token) is None

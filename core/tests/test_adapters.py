@@ -449,6 +449,7 @@ def test_publish_layout_unknown_lot_dynamo(aws_creds):
                 "CancellationReasons": [{"Code": "None"}, {"Code": "ConditionalCheckFailed"}]
             },
         )
+        stub.add_response("get_item", {})
         with pytest.raises(LookupError, match="unknown lot 'nope'"):
             repo.publish_layout("nope", _version("nope"))
 
@@ -622,6 +623,7 @@ def test_get_published_layout_caching_dynamo(aws_creds):
     with Stubber(repo._table.meta.client) as stub:
         # First call queries DynamoDB for lot and reads snapshot from object store
         stub.add_response("get_item", {"Item": raw_item("L", 1)})
+        stub.add_response("get_item", {})  # Legacy seed without a version item.
         first = repo.get_published_layout("L")
         assert first == layout
         assert ("L", 1) in repo._layout_cache
@@ -640,6 +642,7 @@ def test_get_published_layout_caching_dynamo(aws_creds):
         key2 = layout_snapshot_key("L2", 1)
         store.put(key2, layout.model_dump_json().encode(), "application/json")
         stub.add_response("get_item", {"Item": raw_item("L2", 1)})
+        stub.add_response("get_item", {})
         repo.get_published_layout("L2")
         assert len(repo._layout_cache) == 1
         assert ("L2", 1) in repo._layout_cache
@@ -741,3 +744,31 @@ def test_get_lot_state_dynamo_single_query(aws_creds):
     assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
     assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"
+
+
+def test_draft_generation_switches_only_after_the_blob_is_written(aws_creds, monkeypatch):
+    from parking_core.models import DraftContents, DraftMeta
+
+    store = MemoryObjectStore()
+    repo = aws.DynamoRepository(AWS_SETTINGS, object_store=store)
+    old_key = "layouts/drafts/L/old.json"
+    old = DraftMeta(lot_id="L", revision=3, contents_key=old_key, updated_at=NOW)
+    old_contents = DraftContents(spaces=[], viewpoints=[])
+    store.put(old_key, old_contents.model_dump_json().encode(), "application/json")
+    updated = old.model_copy(update={"revision": 4})
+    new_contents = DraftContents(
+        spaces=[], viewpoints=[Viewpoint(lot_id="L", view_id="V1", name="North")]
+    )
+    committed = []
+
+    def put_item(*, Item, **condition):
+        assert condition["ConditionExpression"] == "#rev = :rev AND contentsKey = :contents"
+        assert condition["ExpressionAttributeValues"] == {":rev": 3, ":contents": old_key}
+        assert repo.get_draft_contents(old) == old_contents
+        assert repo.get_draft_contents(aws.item_to_model(Item, DraftMeta)) == new_contents
+        committed.append(Item)
+
+    monkeypatch.setattr(repo._table, "put_item", put_item)
+    assert repo.replace_draft(updated, new_contents, old)
+    assert len(committed) == 1
+    assert not store.exists(old_key)

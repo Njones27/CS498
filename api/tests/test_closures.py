@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from parking_core.keys import layout_snapshot_key
 from parking_core.models import SpaceState, SpaceStatus
 
 from .conftest import NOW, token
@@ -179,7 +178,7 @@ def test_unknown_or_retired_space_rejected(client, admin_headers, adapters):
     for s in layout.spaces:
         s.retired = s.space_id == "A-07"
     store.put(
-        layout_snapshot_key("test-lot", layout.version),
+        repo.get_layout_version("test-lot", layout.version).snapshot_key,
         layout.model_dump_json(by_alias=True).encode(),
         "application/json",
     )
@@ -271,3 +270,9 @@ def test_closure_routes_require_admin(client, viewer_headers, settings, method, 
     old = token(settings, settings.dev_admin_email, ["admin"], now=NOW - timedelta(days=1))
     r = getattr(client, method)(path, headers={"Authorization": f"Bearer {old}"}, **kw)
     assert r.status_code == 401 and r.json()["error"] == "session_expired"
+
+
+def test_closure_rejects_a_window_already_ended(client, admin_headers):
+    r = create(client, admin_headers, ["A-01"], starts=NOW - timedelta(hours=2), ends=NOW)
+    assert r.status_code == 422
+    assert r.json()["error"] == "invalid_window"

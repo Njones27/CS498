@@ -283,8 +283,8 @@ def test_content_addressing_and_reupload(client, admin_headers, adapters):
     vp2 = adapters.repository.get_viewpoint("test-lot", "V1")
     assert vp2.reference_image_key == key2
     assert key2 != key1
-    # Photo 1 was never published, so the photo that replaced it deletes it
-    assert not adapters.object_store.exists(key1)
+    # Content-addressed originals remain available across replacement and publication races.
+    assert adapters.object_store.exists(key1)
     assert adapters.object_store.exists(key2)
 
 
@@ -455,15 +455,14 @@ def test_photo_completed_during_a_draft_save_is_kept(client, admin_headers, adap
     repo = adapters.repository
     body = as_body(get_draft(client, admin_headers))
     sha = _stored(adapters, jpeg(1600, 900))
-    list_viewpoints = repo.list_viewpoints
+    replace_draft = repo.replace_draft
 
-    def complete_lands_mid_save(lot_id):
-        views = list_viewpoints(lot_id)
-        monkeypatch.setattr(repo, "list_viewpoints", list_viewpoints)
+    def complete_lands_mid_save(*args):
+        monkeypatch.setattr(repo, "replace_draft", replace_draft)
         assert _complete(client, admin_headers, sha).status_code == 200
-        return views
+        return replace_draft(*args)
 
-    monkeypatch.setattr(repo, "list_viewpoints", complete_lands_mid_save)
+    monkeypatch.setattr(repo, "replace_draft", complete_lands_mid_save)
     assert put(client, admin_headers, body).status_code == 200
     vp = repo.get_viewpoint("test-lot", "V1")
     assert vp.reference_image_key == keys.reference_image_key("test-lot", "V1", sha)
@@ -575,11 +574,11 @@ def test_complete_stores_resized_display_copy_and_keeps_original_dimensions(
     assert v1["referenceImage"]["url"] == f"/api/_test/objects/{disp_key}"
     assert (v1["referenceImage"]["width"], v1["referenceImage"]["height"]) == (3000, 2000)
 
-    # Replacing the unpublished photo deletes both the original and its display copy.
+    # Replacing a photo keeps both objects available to any in-flight readers.
     sha2 = _stored(adapters, SAMPLE_BYTES_2)
     assert _complete(client, admin_headers, sha2).status_code == 200
-    assert not adapters.object_store.exists(orig_key)
-    assert not adapters.object_store.exists(disp_key)
+    assert adapters.object_store.exists(orig_key)
+    assert adapters.object_store.exists(disp_key)
 
 
 def test_draft_falls_back_to_original_url_when_no_display_copy(client, admin_headers, adapters):
@@ -593,3 +592,32 @@ def test_draft_falls_back_to_original_url_when_no_display_copy(client, admin_hea
     draft = get_draft(client, admin_headers)
     v1 = next(v for v in draft["viewpoints"] if v["viewId"] == "V1")
     assert v1["referenceImage"]["url"] == f"/api/_test/objects/{orig_key}"
+
+
+def test_jpeg_keeps_orientation_when_a_later_exif_block_has_no_orientation():
+    data = jpeg(800, 600, orientation=6)
+    sof = data.index(b"\xff\xc0")
+    empty_exif = b"Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x00"
+    app1 = b"\xff\xe1" + struct.pack(">H", len(empty_exif) + 2) + empty_exif
+    assert image_size(data[:sof] + app1 + data[sof:], "image/jpeg") == (600, 800)
+
+
+def test_crop_saved_while_photo_is_downloading_survives_completion(
+    client, admin_headers, adapters, monkeypatch
+):
+    repo = adapters.repository
+    store = adapters.object_store
+    crop = Crop(x=0.1, y=0.1, w=0.5, h=0.5)
+    repo.update_viewpoint("test-lot", "V1", crop=crop, keep_crop=False)
+    sha = _stored(adapters, SAMPLE_BYTES)
+    target = keys.reference_image_key("test-lot", "V1", sha)
+    real_get = store.get
+
+    def keep_during_read(key):
+        if key == target:
+            repo.update_viewpoint("test-lot", "V1", keep_crop=True)
+        return real_get(key)
+
+    monkeypatch.setattr(store, "get", keep_during_read)
+    assert _complete(client, admin_headers, sha).status_code == 200
+    assert repo.get_viewpoint("test-lot", "V1").crop == crop

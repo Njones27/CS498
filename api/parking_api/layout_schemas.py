@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from parking_core.layouts import ValidationReport
 from parking_core.models import CamelModel, Crop, OutlineSource, OutlineStatus, SpaceType
@@ -234,5 +234,10 @@ class LayoutVersionOut(CamelModel):
     )
 
 
+class StaleRevisionResponse(ErrorResponse):
+    error: Literal["stale_revision"]
+
+
 class ValidationFailedResponse(ErrorResponse):
+    error: Literal["validation_failed"]
     report: ValidationReport = Field(description="Set on 409 validation_failed")

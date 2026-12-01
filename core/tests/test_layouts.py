@@ -738,7 +738,8 @@ def test_publish_draft(repo, store, lot_l):
     repo.put_spaces([sp("A-03", x=120, retired=True)])
     v = publish_draft(repo, store, lot_l, 2, "admin@example.edu", NOW)
     assert (v.version, v.published_by, v.published_at) == (2, "admin@example.edu", NOW)
-    assert v.snapshot_key == keys.layout_snapshot_key("L", 2)
+    assert v.snapshot_key.startswith("layouts/L/v2-")
+    assert repo.get_layout_version("L", 2) == v
     assert repo.get_lot("L").current_layout_version == 2
     layout = repo.get_published_layout("L")
     assert (layout.version, layout.published_by) == (2, "admin@example.edu")
@@ -771,32 +772,37 @@ def test_publish_with_errors_writes_nothing(repo, store, lot_l):
 
 
 def test_publish_loses_race_on_the_draft_meta(repo, store, lot_l, monkeypatch):
-    monkeypatch.setattr(repo, "put_draft_meta", lambda meta, expected_revision: False)
+    real_put = store.put
+
+    def save_during_publish(key, data, content_type):
+        meta = repo.get_draft_meta("L")
+        repo.put_draft_meta(meta.model_copy(update={"revision": meta.revision + 1}), meta.revision)
+        real_put(key, data, content_type)
+
+    monkeypatch.setattr(store, "put", save_during_publish)
     with pytest.raises(StaleRevisionError):
         publish_draft(repo, store, lot_l, 2, "a", NOW)
     assert [v.version for v in repo.list_layout_versions("L")] == [1]
-    assert not store.exists(keys.layout_snapshot_key("L", 2))
+    assert repo.get_draft_meta("L").revision == 3
 
 
 def _fail(*args, **kwargs):
     raise RuntimeError("storage is down")
 
 
-# A publish that fails after claiming the draft must not leave it based on a version that was
-# never written (the next publish would reuse that number).
+# A failed publish leaves the original draft generation available for retry.
 @pytest.mark.parametrize("target", ["store.put", "repo.publish_layout"])
-def test_failed_publish_releases_the_draft(repo, store, lot_l, monkeypatch, target):
+def test_failed_publish_keeps_the_original_draft(repo, store, lot_l, monkeypatch, target):
     obj, name = (store, "put") if target == "store.put" else (repo, "publish_layout")
     with monkeypatch.context() as patch:
         patch.setattr(obj, name, _fail)
         with pytest.raises(RuntimeError, match="storage is down"):
             publish_draft(repo, store, lot_l, 2, "a", NOW)
     m = repo.get_draft_meta("L")
-    # The revision moves on (not back), so a window that loaded the claim can't save over it.
-    assert (m.revision, m.based_on_version) == (4, 1)
+    assert (m.revision, m.based_on_version) == (2, 1)
     assert repo.get_lot("L").current_layout_version == 1
     assert [v.version for v in repo.list_layout_versions("L")] == [1]
-    assert publish_draft(repo, store, lot_l, 4, "a", NOW).version == 2
+    assert publish_draft(repo, store, lot_l, 2, "a", NOW).version == 2
 
 
 def test_publish_refuses_a_snapshot_that_would_not_load(repo, store, lot_l):
@@ -812,17 +818,6 @@ def test_publish_refuses_a_snapshot_that_would_not_load(repo, store, lot_l):
     assert repo.get_lot("L").current_layout_version == 1
     assert [v.version for v in repo.list_layout_versions("L")] == [1]
     assert not store.exists(keys.layout_snapshot_key("L", 2))
-
-
-def test_failed_release_still_raises_the_publish_error(repo, store, lot_l, monkeypatch):
-    def release_fails(*args, **kwargs):
-        raise ConnectionError("meta write failed")
-
-    metas = iter([repo.put_draft_meta, release_fails])
-    monkeypatch.setattr(repo, "put_draft_meta", lambda *a, **kw: next(metas)(*a, **kw))
-    monkeypatch.setattr(store, "put", _fail)
-    with pytest.raises(RuntimeError, match="storage is down"):
-        publish_draft(repo, store, lot_l, 2, "a", NOW)
 
 
 def test_versions_newest_first(repo, store, lot_l):
@@ -850,7 +845,9 @@ def test_restore_replaces_the_draft(repo, store, lot_l):
     assert (d.meta.revision, d.meta.based_on_version) == (4, 1)
     assert d.meta.updated_by == "admin@example.edu"
     again = stored(repo, lot_l)
-    assert again.meta == d.meta
+    assert again.meta.model_dump(exclude={"contents_key"}) == d.meta.model_dump(
+        exclude={"contents_key"}
+    )
     assert again.meta.schematic == Schematic()
     assert {s.space_id: s.label for s in again.spaces} == {"A-01": "A-01", "A-02": "A-02"}
     views = {v.view_id: v for v in again.viewpoints}
@@ -891,7 +888,7 @@ def test_restore_loses_race(repo, store, lot_l, monkeypatch):
     v1 = repo.get_viewpoint("L", "V1")
     repo.put_viewpoint(v1.model_copy(update={"outlines": {"A-01": sq(3)}}))
     before = stored(repo, lot_l)
-    monkeypatch.setattr(repo, "put_draft_meta", lambda meta, expected_revision: False)
+    monkeypatch.setattr(repo, "replace_draft", lambda *args: False)
     with pytest.raises(StaleRevisionError):
         restore_version(repo, store, lot_l, 1, "a", NOW)
     after = stored(repo, lot_l)
@@ -916,3 +913,18 @@ def test_outline_on_photo_edge_warns():
 
 def test_no_edge_warning_for_outlines_clear_of_the_border():
     assert all(w.code != "outline_on_photo_edge" for w in validate_draft(clean(), None).warnings)
+
+
+def test_competing_candidate_cannot_overwrite_winning_snapshot(repo, store, lot_l, monkeypatch):
+    real_put = store.put
+
+    def publish_winner_then_stage_loser(key, data, content_type):
+        monkeypatch.setattr(store, "put", real_put)
+        publish_draft(repo, store, lot_l, 2, "winner", NOW)
+        real_put(key, data, content_type)
+
+    monkeypatch.setattr(store, "put", publish_winner_then_stage_loser)
+    with pytest.raises(StaleRevisionError):
+        publish_draft(repo, store, lot_l, 2, "loser", NOW)
+    assert repo.get_published_layout("L").published_by == "winner"
+    assert repo.get_layout_version("L", 2).published_by == "winner"

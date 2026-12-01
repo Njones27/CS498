@@ -76,7 +76,11 @@ def _out(run: ProposalRun, view: Viewpoint) -> ProposalRunOut:
     responses={
         **_AUTH,
         404: {"model": ErrorResponse},
-        409: {"model": ErrorResponse, "description": "no_reference_photo | proposal_running"},
+        409: {
+            "model": ErrorResponse,
+            "description": "no_reference_photo | proposal_running | photo_changed "
+            "| proposal_conflict",
+        },
     },
     summary="Find stalls on the viewpoint's reference photo (queues a layout proposer run)",
 )
@@ -92,17 +96,6 @@ def request_proposals(
     view = _viewpoint(adapters, lot_id, view_id)
     if view.reference_image_key is None:
         raise error(409, "no_reference_photo", "Upload a reference photo first")
-    current = repo.get_proposal_run(lot_id, view_id)
-    # A run for an older photo is not worth waiting for: the worker would only fail it.
-    if (
-        current is not None
-        and current.status in {ProposalStatus.QUEUED, ProposalStatus.PROCESSING}
-        and current.reference_image_key == view.reference_image_key
-        and now - current.requested_at < RUN_STALE_AFTER
-    ):
-        raise error(
-            409, "proposal_running", "Already finding stalls on this photo", runId=current.run_id
-        )
     run = ProposalRun(
         lot_id=lot_id,
         view_id=view_id,
@@ -110,9 +103,30 @@ def request_proposals(
         reference_image_key=view.reference_image_key,
         requested_by=admin.email,
         requested_at=now,
-        crop=body.crop if body is not None and body.crop is not None else view.crop,
+        crop=body.crop if body is not None and "crop" in body.model_fields_set else view.crop,
     )
-    repo.put_proposal_run(run)
+    for _ in range(5):
+        current = repo.get_proposal_run(lot_id, view_id)
+        if (
+            current is not None
+            and current.status in {ProposalStatus.QUEUED, ProposalStatus.PROCESSING}
+            and current.reference_image_key == view.reference_image_key
+            and now - current.requested_at < RUN_STALE_AFTER
+        ):
+            raise error(
+                409,
+                "proposal_running",
+                "Already finding stalls on this photo",
+                runId=current.run_id,
+            )
+        # A newer photo may now own the run. Re-read the viewpoint before replacing anything.
+        latest = _viewpoint(adapters, lot_id, view_id)
+        if latest.reference_image_key != run.reference_image_key:
+            raise error(409, "photo_changed", "The reference photo changed; run it again")
+        if repo.replace_proposal_run(run, current.run_id if current else None):
+            break
+    else:
+        raise error(409, "proposal_conflict", "Proposal state changed; try again")
     try:
         adapters.queue.send(
             ProposalJobMessage(lot_id=lot_id, view_id=view_id, run_id=run.run_id).model_dump_json()
