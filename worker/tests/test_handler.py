@@ -318,9 +318,10 @@ def test_lost_final_transition_keeps_message_unless_finished(world: World, monke
         return real(image_id, from_states, to_state, **fields)
 
     monkeypatch.setattr(world.repo, "transition_job", racing)
-    assert step(world).outcome == "completed"
+    assert step(world).outcome == "deferred"
     assert len(world.queue) == 1  # job is unfinished, so the message is kept
     assert world.repo.get_snapshot("img-1").finished is False
+    assert statuses(world) == {}
 
 
 def test_worker_records_original_dimensions_without_writing_to_s3(world: World, monkeypatch):
@@ -341,3 +342,61 @@ def test_worker_records_original_dimensions_without_writing_to_s3(world: World, 
     snap = world.repo.get_snapshot("img-1")
     assert snap is not None
     assert (snap.image_width, snap.image_height) == (3000, 2000)
+
+
+def test_detections_write_failure_follows_retry_policy(world: World, monkeypatch):
+    world.add_snapshot("img-1")
+
+    with monkeypatch.context() as patch:
+
+        def fail(*args):
+            raise RuntimeError("DynamoDB timeout")
+
+        patch.setattr(world.repo, "put_detections", fail)
+        assert step(world).outcome == "failed_retryable"
+        assert statuses(world) == {}
+
+    world.queue.requeue_inflight()
+    assert step(world).outcome == "completed"
+    assert statuses(world)
+
+
+def test_status_write_resumes_after_completion_without_rescoring(world: World, monkeypatch):
+    world.add_snapshot("img-1")
+    with monkeypatch.context() as patch:
+
+        def fail(*args):
+            raise RuntimeError("DynamoDB timeout")
+
+        patch.setattr(world.repo, "update_status_if_newer", fail)
+        assert step(world).outcome == "failed_retryable"
+        assert world.repo.get_snapshot("img-1").results_pending
+
+    world.queue.requeue_inflight()
+    assert step(world, aligner=FailingAligner()).outcome == "completed"
+    assert statuses(world)
+    assert not world.repo.get_snapshot("img-1").results_pending
+
+
+def test_reclaimed_attempt_cannot_write_results(world: World):
+    world.add_snapshot("img-1")
+
+    class SupersededScorer(FakeScorer):
+        def score(self, image, outlines):
+            assert world.repo.transition_job(
+                "img-1", {JobStatus.PROCESSING}, JobStatus.PROCESSING, claim_token="new"
+            )
+            assert world.repo.transition_job(
+                "img-1",
+                {JobStatus.PROCESSING},
+                JobStatus.FAILED,
+                expected_claim="new",
+                finished=True,
+            )
+            return super().score(image, outlines)
+
+    assert step(world, scorer=SupersededScorer()).outcome == "skipped"
+    assert world.repo.get_snapshot("img-1").job_status is JobStatus.FAILED
+    assert world.repo.list_observations("img-1") == []
+    assert world.repo.get_detections("img-1") == []
+    assert statuses(world) == {}

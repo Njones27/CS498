@@ -203,3 +203,41 @@ def test_malformed_proposal_message_is_dropped(adapters):
     result = process_proposal(receive(adapters), adapters, FakeProposer())
     assert result.outcome == "failed_permanent"
     assert adapters.queue.receive(max_messages=1, wait_seconds=0) == []
+
+
+def test_completion_write_failure_retries(adapters, monkeypatch):
+    queue_run(adapters)
+    transition = adapters.repository.transition_proposal_run
+
+    def fail_completion(*args, **kwargs):
+        if args[4] is ProposalStatus.COMPLETE:
+            raise RuntimeError("DynamoDB timeout")
+        return transition(*args, **kwargs)
+
+    monkeypatch.setattr(adapters.repository, "transition_proposal_run", fail_completion)
+    result = process_proposal(receive(adapters), adapters, FakeProposer())
+    assert result.outcome == "failed_retryable"
+    assert stored(adapters).error == "DynamoDB timeout"
+
+
+def test_replaced_run_discards_retryable_message(adapters):
+    queue_run(adapters)
+
+    class ReplacingProposer(FakeProposer):
+        def propose(self, image, crop=None):
+            queue_run(adapters, "r2")
+            raise RuntimeError("Retryable error on the old run")
+
+    result = process_proposal(receive(adapters), adapters, ReplacingProposer())
+    assert not result.message_kept
+    assert len(adapters.queue) == 1
+    assert stored(adapters).run_id == "r2"
+
+
+def test_oversized_proposal_is_a_terminal_error(adapters, monkeypatch):
+    queue_run(adapters)
+    monkeypatch.setattr("parking_worker.proposals.MAX_PROPOSAL_JSON_BYTES", 1)
+    result = process_proposal(receive(adapters), adapters, FakeProposer())
+    assert result.outcome == "failed_permanent"
+    assert stored(adapters).status is ProposalStatus.FAILED
+    assert not stored(adapters).proposals

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,6 +32,7 @@ NO_PHOTO = "This viewpoint has no reference photo"
 PHOTO_MISSING = "The reference photo is missing from storage"
 NO_VIEWPOINT = "Viewpoint not found"
 NO_PROPOSER = "This worker cannot propose layouts"
+MAX_PROPOSAL_JSON_BYTES = 300 * 1024  # Headroom below DynamoDB’s 400 KiB item limit.
 
 # A run may be (re)claimed from these. PROCESSING covers a redelivered message after a worker
 # died mid-run, or a retry after a retryable failure.
@@ -76,6 +78,7 @@ def process_proposal(
         log.info("Proposal run %s finished, replaced or unknown; skipping", job.run_id)
         adapters.queue.delete(msg.receipt)
         return ProposalResult(job.run_id, "skipped")
+    claim = uuid.uuid4().hex
     claimed = repo.transition_proposal_run(
         job.lot_id,
         job.view_id,
@@ -83,13 +86,20 @@ def process_proposal(
         _CLAIMABLE,
         ProposalStatus.PROCESSING,
         attempts=msg.receive_count,
+        claim_token=claim,
     )
     if not claimed:
         return ProposalResult(job.run_id, "deferred")
 
     def finish(status: ProposalStatus, **fields: object) -> bool:
         return repo.transition_proposal_run(
-            job.lot_id, job.view_id, job.run_id, {ProposalStatus.PROCESSING}, status, **fields
+            job.lot_id,
+            job.view_id,
+            job.run_id,
+            {ProposalStatus.PROCESSING},
+            status,
+            expected_claim=claim,
+            **fields,
         )
 
     started = time.monotonic()
@@ -98,6 +108,18 @@ def process_proposal(
             raise PermanentJobError(NO_PROPOSER)
         photo = _reference_photo(adapters, run)
         stalls = proposer.propose(photo, crop=run.crop)
+        if (
+            sum(len(stall.model_dump_json().encode()) + 1 for stall in stalls)
+            > MAX_PROPOSAL_JSON_BYTES
+        ):
+            raise PermanentJobError("Too many proposed stalls to store; try a smaller crop")
+        moved = finish(
+            ProposalStatus.COMPLETE,
+            error=None,
+            completed_at=now(),
+            model_version=proposer.model_version,
+            proposals=stalls,
+        )
     except PermanentJobError as exc:
         log.warning("Proposal run %s failed permanently: %s", job.run_id, exc)
         moved = finish(ProposalStatus.FAILED, error=str(exc), completed_at=now())
@@ -112,16 +134,12 @@ def process_proposal(
                 job.run_id, "failed_exhausted", EXHAUSTED_ERROR, message_kept=kept
             )
         log.warning("Proposal run %s attempt %d failed: %s", job.run_id, msg.receive_count, exc)
-        finish(ProposalStatus.PROCESSING, error=str(exc))
-        return ProposalResult(job.run_id, "failed_retryable", str(exc))
+        moved = finish(ProposalStatus.PROCESSING, error=str(exc))
+        kept = moved or not _settle(adapters, msg, job, False)
+        return ProposalResult(
+            job.run_id, "failed_retryable" if kept else "skipped", str(exc), message_kept=kept
+        )
 
-    moved = finish(
-        ProposalStatus.COMPLETE,
-        error=None,
-        completed_at=now(),
-        model_version=proposer.model_version,
-        proposals=stalls,
-    )
     if not moved:
         log.warning("Proposal run %s changed under us; COMPLETE rejected", job.run_id)
     kept = not _settle(adapters, msg, job, moved)

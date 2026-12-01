@@ -741,3 +741,21 @@ def test_get_lot_state_dynamo_single_query(aws_creds):
     assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
     assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"
+
+
+def test_score_debug_writes_check_claim_in_same_transaction(aws_creds):
+    repo = aws.DynamoRepository(AWS_SETTINGS)
+    guard = {
+        "TableName": AWS_SETTINGS.table_name,
+        "Key": {"PK": "IMG#img", "SK": "META"},
+        "ConditionExpression": "claimToken = :claim AND jobStatus = :processing",
+        "ExpressionAttributeValues": {":claim": "claim", ":processing": "PROCESSING"},
+    }
+    with Stubber(repo._resource.meta.client) as stub:
+        stub.add_response(
+            "transact_write_items",
+            {},
+            {"TransactItems": [{"ConditionCheck": guard}, {"Put": ANY}]},
+        )
+        assert repo.put_claimed_score_debug("img", "claim", [], [])
+        stub.assert_no_pending_responses()

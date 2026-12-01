@@ -128,6 +128,9 @@ class Repository(Protocol):
         image_id: str,
         from_states: set[JobStatus],
         to_state: JobStatus,
+        *,
+        expected_claim: str | None = None,
+        require_unfinished: bool = False,
         **fields: object,
     ) -> bool:
         """Conditional update: succeeds only if the job is currently in `from_states`.
@@ -158,6 +161,16 @@ class Repository(Protocol):
 
     # Observations and status
     def put_observations(self, observations: Iterable[SpaceObservation]) -> None: ...
+    def put_claimed_score_debug(
+        self,
+        image_id: str,
+        claim: str,
+        observations: list[SpaceObservation],
+        detections: list[CarBox],
+    ) -> bool:
+        """Write observations and detections while the score attempt still owns the job."""
+        ...
+
     def list_observations(self, image_id: str) -> list[SpaceObservation]: ...
     def put_detections(self, image_id: str, detections: list[CarBox]) -> None:
         """Store every detection on one photo (overwrites). DynamoDB: one IMG#/DET# item."""
@@ -210,6 +223,8 @@ class Repository(Protocol):
         run_id: str,
         from_statuses: Iterable[ProposalStatus],
         to_status: ProposalStatus,
+        *,
+        expected_claim: str | None = None,
         **fields: object,
     ) -> bool:
         """Conditional update: only if the stored run is `run_id` and its status is one of

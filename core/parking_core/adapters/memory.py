@@ -332,6 +332,9 @@ class MemoryRepository:
         image_id: str,
         from_states: set[JobStatus],
         to_state: JobStatus,
+        *,
+        expected_claim: str | None = None,
+        require_unfinished: bool = False,
         **fields: object,
     ) -> bool:
         unknown = set(fields) - set(Snapshot.model_fields)
@@ -340,6 +343,10 @@ class MemoryRepository:
         with self._lock:
             snap = self._snapshots.get(image_id)
             if snap is None or snap.job_status not in from_states:
+                return False
+            if (expected_claim is not None and snap.claim_token != expected_claim) or (
+                require_unfinished and snap.finished
+            ):
                 return False
             data = snap.model_dump(by_alias=False)
             data.update(fields)
@@ -388,6 +395,25 @@ class MemoryRepository:
         with self._lock:
             for o in observations:
                 self._observations[(o.image_id, o.space_id)] = o.model_copy(deep=True)
+
+    def put_claimed_score_debug(
+        self,
+        image_id: str,
+        claim: str,
+        observations: list[SpaceObservation],
+        detections: list[CarBox],
+    ) -> bool:
+        with self._lock:
+            snap = self._snapshots.get(image_id)
+            if (
+                snap is None
+                or snap.claim_token != claim
+                or snap.job_status is not JobStatus.PROCESSING
+            ):
+                return False
+            self.put_observations(observations)
+            self.put_detections(image_id, detections)
+            return True
 
     def list_observations(self, image_id: str) -> list[SpaceObservation]:
         with self._lock:
@@ -485,6 +511,8 @@ class MemoryRepository:
         run_id: str,
         from_statuses: Iterable[ProposalStatus],
         to_status: ProposalStatus,
+        *,
+        expected_claim: str | None = None,
         **fields: object,
     ) -> bool:
         check_proposal_run_fields(fields)
@@ -492,6 +520,8 @@ class MemoryRepository:
         with self._lock:
             run = self._proposals.get((lot_id, view_id))
             if run is None or run.run_id != run_id or run.status not in allowed:
+                return False
+            if expected_claim is not None and run.claim_token != expected_claim:
                 return False
             data = run.model_dump(by_alias=False)
             data.update(fields)
