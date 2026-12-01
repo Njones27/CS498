@@ -25,7 +25,9 @@ export const SPA_REWRITE = `
 function handler(event) {
     var request = event.request;
     var lastSegment = request.uri.substring(request.uri.lastIndexOf('/') + 1);
-    if (lastSegment.indexOf('.') === -1) {
+    var parts = request.uri.split('/');
+    var isLotRoute = parts.length === 3 && parts[1] === 'lots';
+    if (isLotRoute || lastSegment.indexOf('.') === -1) {
         request.uri = '/index.html';
     }
     return request;

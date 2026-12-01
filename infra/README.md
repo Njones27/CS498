@@ -111,6 +111,7 @@ delivered.
 |---|---|
 | `Project.Name`, `Stage`, `Account`, `Region` | The stage. `Profile` is the AWS CLI profile the scripts use on a laptop. |
 | `Cicd.GitHubRepo`, `GitHubEnvironment`, `GitHubSubjectPrefix` | Who may assume the deploy role. Read the prefix with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`. |
+| `Cicd.GitHubOidcProviderArn` | Optional ARN of the account’s existing GitHub Actions OIDC provider with audience `sts.amazonaws.com`. Omit it to create the provider with this stack. |
 | `Data.RetainOnDelete`, `PointInTimeRecovery` | Keep the table and photo bucket when the stack is deleted; table backups. |
 | `Data.JobVisibilityTimeoutSeconds` | How long a job is hidden while a worker has it, and so how long a job waits after a worker was killed mid-run. At least `Worker.TimeoutSeconds`. |
 | `Data.PhotoCorsOrigins` | Origins allowed to upload to and read from the photo bucket. |

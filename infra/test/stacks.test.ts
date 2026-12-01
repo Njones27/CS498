@@ -19,7 +19,7 @@ const CONFIG = path.resolve(__dirname, '..', 'config', 'app-config-prod.json');
 function synth(context: Record<string, unknown> = {}): ParkingStacks {
     const appContext = new AppContext({
         appConfigFileKey: 'APP_CONFIG',
-        contextArgs: ['Stack.Web.DistPath', 'Stack.Api.CodePath', 'Stack.Worker.TimeoutSeconds', 'Stack.Web.CspReportOnly'],
+        contextArgs: ['Stack.Web.DistPath', 'Stack.Api.CodePath', 'Stack.Worker.TimeoutSeconds', 'Stack.Web.CspReportOnly', 'Stack.Cicd.GitHubOidcProviderArn'],
         appProps: {
             context: {
                 APP_CONFIG: CONFIG,
@@ -185,10 +185,10 @@ describe('the prod stage', () => {
     it('serves the app for every path that is not a file', () => {
         const handler = new Function(`${SPA_REWRITE}; return handler;`)() as (event: { request: { uri: string } }) => { uri: string };
         const rewrite = (uri: string) => handler({ request: { uri } }).uri;
-        for (const page of ['/', '/lots/pklot-ufpr04', '/admin', '/admin/', '/admin/lots/drone_lot/mapping', '/signin']) {
+        for (const page of ['/', '/lots/pklot-ufpr04', '/lots/lot.1', '/lots/lot%2E1/', '/admin', '/admin/', '/admin/lots/drone_lot/mapping', '/signin']) {
             expect(rewrite(page)).toBe('/index.html');
         }
-        for (const file of ['/index.html', '/sw.js', '/assets/index-ctaQRu_S.js', '/manifest.webmanifest', '/icons/icon-192.png']) {
+        for (const file of ['/index.html', '/sw.js', '/assets/index-ctaQRu_S.js', '/manifest.webmanifest', '/icons/icon-192.png', '/fonts/inter-latin.woff2']) {
             expect(rewrite(file)).toBe(file);
         }
     });
@@ -234,6 +234,17 @@ describe('the prod stage', () => {
         const everything = JSON.stringify(Object.values(stacks).map((stack) => Template.fromStack(stack!).toJSON()));
         expect(everything).not.toMatch(/[\w.+-]+@[\w-]+\.(edu|com)/);
         expect(JSON.stringify(template('ops').toJSON().Parameters)).toContain('ParkingProd-AlertEmail');
+    });
+
+    it('can trust an existing GitHub OIDC provider without creating one', () => {
+        const arn = 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com';
+        const cicd = Template.fromStack(synth({ 'Stack.Cicd.GitHubOidcProviderArn': arn }).cicd!);
+        cicd.resourceCountIs('AWS::IAM::OIDCProvider', 0);
+        cicd.hasResourceProperties('AWS::IAM::Role', {
+            AssumeRolePolicyDocument: {
+                Statement: [Match.objectLike({ Principal: { Federated: arn } })],
+            },
+        });
     });
 
     it('trusts only the prod GitHub environment of this repository, and only to run cdk deploy', () => {
