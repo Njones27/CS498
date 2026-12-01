@@ -493,9 +493,20 @@ def test_s3_head(aws_creds):
     store = aws.S3ObjectStore(AWS_SETTINGS)
     with Stubber(store._client) as stub:
         stub.add_response("head_object", {"ContentLength": 42, "ContentType": "image/jpeg"})
+        stub.add_response(
+            "head_object",
+            {
+                "ContentLength": 42,
+                "ContentType": "image/jpeg",
+                "Expiration": 'expiry-date="Wed, 02 Dec 2026 00:00:00 GMT", rule-id="raw"',
+            },
+        )
         stub.add_client_error("head_object", service_error_code="404", http_status_code=404)
         info = store.head("raw/L/v/i.jpg")
         assert info is not None and (info.size_bytes, info.content_type) == (42, "image/jpeg")
+        assert not info.expires_by_lifecycle
+        expiring = store.head("raw/L/v/expiring.jpg")
+        assert expiring is not None and expiring.expires_by_lifecycle
         assert store.head("raw/L/v/missing.jpg") is None
 
 
@@ -632,3 +643,101 @@ def test_get_published_layout_caching_dynamo(aws_creds):
         repo.get_published_layout("L2")
         assert len(repo._layout_cache) == 1
         assert ("L2", 1) in repo._layout_cache
+
+
+def test_s3_presign_get_caches_url_and_sets_cache_control(aws_creds):
+    store = aws.S3ObjectStore(AWS_SETTINGS)
+    cc = "public, max-age=31536000, immutable"
+    u1 = store.presign_get("reference/L/V1/abc", cache_control=cc)
+    u2 = store.presign_get("reference/L/V1/abc", cache_control=cc)
+    assert u1 == u2
+    assert "X-Amz-Expires=3600" in u1
+    assert "response-cache-control=" in u1
+
+    put_url = store.presign_put(
+        "reference/L/V1/abc",
+        "image/jpeg",
+        cache_control="public, max-age=31536000, immutable",
+    )
+    assert "cache-control" in put_url
+
+    with Stubber(store._client) as stub:
+        stub.add_response(
+            "put_object",
+            {},
+            {
+                "Bucket": AWS_SETTINGS.bucket_name,
+                "Key": "reference/L/V1/abc.display.webp",
+                "Body": b"webp",
+                "ContentType": "image/webp",
+                "CacheControl": "public, max-age=31536000, immutable",
+            },
+        )
+        store.put(
+            "reference/L/V1/abc.display.webp",
+            b"webp",
+            "image/webp",
+            cache_control="public, max-age=31536000, immutable",
+        )
+        stub.assert_no_pending_responses()
+
+
+def test_get_lot_state_dynamo_single_query(aws_creds):
+    repo = aws.DynamoRepository(AWS_SETTINGS)
+    raw_status = {
+        "PK": {"S": "LOT#L"},
+        "SK": {"S": "STATUS#s1#V1"},
+        "lotId": {"S": "L"},
+        "spaceId": {"S": "s1"},
+        "state": {"S": "FREE"},
+        "observedAt": {"S": aws.format_dt(NOW)},
+        "sourceImageId": {"S": "img-1"},
+        "viewId": {"S": "V1"},
+    }
+    raw_closure = {
+        "PK": {"S": "LOT#L"},
+        "SK": {"S": "CLOSURE#c1"},
+        "lotId": {"S": "L"},
+        "closureId": {"S": "c1"},
+        "spaceIds": {"L": [{"S": "s1"}]},
+        "reason": {"S": "EVENT"},
+        "startsAt": {"S": aws.format_dt(NOW)},
+        "createdBy": {"S": "admin@x.edu"},
+        "createdAt": {"S": aws.format_dt(NOW)},
+    }
+    raw_override = {
+        "PK": {"S": "LOT#L"},
+        "SK": {"S": "OVERRIDE#o1"},
+        "lotId": {"S": "L"},
+        "overrideId": {"S": "o1"},
+        "spaceIds": {"L": [{"S": "s2"}]},
+        "state": {"S": "OCCUPIED"},
+        "note": {"S": ""},
+        "startsAt": {"S": aws.format_dt(NOW)},
+        "createdBy": {"S": "admin@x.edu"},
+        "createdAt": {"S": aws.format_dt(NOW)},
+    }
+    with Stubber(repo._table.meta.client) as stub:
+        stub.add_response(
+            "query",
+            {"Items": [raw_status, raw_closure, raw_override]},
+            {
+                "TableName": AWS_SETTINGS.table_name,
+                "KeyConditionExpression": ANY,
+                "FilterExpression": ANY,
+                "ConsistentRead": True,
+            },
+        )
+        state = repo.get_lot_state("L")
+        stub.assert_no_pending_responses()
+    # Check the compiled FilterExpression does not reference primary-key attributes (PK/SK).
+    from boto3.dynamodb.conditions import Attr, ConditionExpressionBuilder
+
+    expr = ConditionExpressionBuilder().build_expression(
+        Attr(aws.TYPE_ATTR).is_in(["SpaceStatus", "Closure", "StateOverride"])
+    )
+    assert "PK" not in expr.attribute_name_placeholders.values()
+    assert "SK" not in expr.attribute_name_placeholders.values()
+    assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
+    assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
+    assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"

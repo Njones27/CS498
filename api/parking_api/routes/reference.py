@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter
 from parking_core import keys
+from parking_core.images import IMMUTABLE_CACHE_CONTROL, make_display_image
 from parking_core.interfaces import ObjectStore, Repository
 from parking_core.layouts import read_version
 
@@ -64,7 +65,12 @@ def request_reference_upload(
 
     key = keys.reference_image_key(lot_id, view_id, body.sha256)
     ttl = settings.upload_url_ttl_seconds
-    upload_url = adapters.object_store.presign_put(key, body.content_type, expires_seconds=ttl)
+    upload_url = adapters.object_store.presign_put(
+        key,
+        body.content_type,
+        expires_seconds=ttl,
+        cache_control=IMMUTABLE_CACHE_CONTROL,
+    )
     return ReferenceUploadSlot(upload_url=upload_url, expires_at=now + timedelta(seconds=ttl))
 
 
@@ -142,7 +148,23 @@ def complete_reference_upload(
     if previous_key is not None and previous_key != key:
         delete_replaced_reference(repo, store, lot_id, previous_key)
 
-    url = store.presign_get(key)
+    url_key = key
+    display = make_display_image(data)
+    if display is not None:
+        display_key = keys.display_image_key(key)
+        try:
+            if not store.exists(display_key):
+                store.put(
+                    display_key,
+                    display.data,
+                    display.content_type,
+                    cache_control=IMMUTABLE_CACHE_CONTROL,
+                )
+            url_key = display_key
+        except Exception:
+            log.warning("Could not write display copy for reference photo %s", key, exc_info=True)
+
+    url = store.presign_get(url_key, cache_control=IMMUTABLE_CACHE_CONTROL)
     return ReferenceCompleteResponse(
         view_id=view_id,
         reference_image=ReferenceImageInfo(url=url, width=width, height=height),
@@ -163,5 +185,6 @@ def delete_replaced_reference(repo: Repository, store: ObjectStore, lot_id: str,
             if any(v.reference_image_key == key for v in read_version(store, version).viewpoints):
                 return
         store.delete(key)
+        store.delete(keys.display_image_key(key))
     except Exception:
         log.warning("Could not delete replaced reference photo %s", key, exc_info=True)

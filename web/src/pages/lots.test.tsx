@@ -1,4 +1,5 @@
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LotDetail, LotListItem, LotStatusOut } from '../api/schemas'
 import { mockFetch, renderApp } from '../test/helpers'
@@ -157,5 +158,44 @@ describe('lot list', () => {
     const [row] = await screen.findAllByTestId('lot-row')
     expect(within(row).getByText('30% open')).toBeInTheDocument()
     expect(within(row).getByText('Plenty')).toBeInTheDocument()
+  })
+
+  it('sends X-Fresh: 1 on Refresh and flags cached readings past staleAfterMinutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'))
+    try {
+      const fetchMock = mockFetch({
+        'GET /lots': {
+          body: [
+            lot({
+              hasRecentData: true,
+              isStale: false,
+              lastObservedAt: '2026-11-29T11:30:00Z',
+            }),
+          ],
+        },
+      })
+      const user = userEvent.setup()
+      renderApp('/')
+      const [row] = await screen.findAllByTestId('lot-row')
+      expect(within(row).getByText('Some data out of date')).toBeInTheDocument()
+
+      const initialCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/lots'))
+      expect(initialCalls).toHaveLength(1)
+      expect(
+        (initialCalls[0][1]?.headers as Record<string, string> | undefined)?.['X-Fresh'],
+      ).toBeUndefined()
+
+      await user.click(screen.getByRole('button', { name: 'Refresh' }))
+      await vi.waitFor(() => {
+        const allCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/lots'))
+        expect(allCalls).toHaveLength(2)
+        expect((allCalls[1][1]?.headers as Record<string, string> | undefined)?.['X-Fresh']).toBe(
+          '1',
+        )
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

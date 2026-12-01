@@ -672,7 +672,12 @@ export function ReferencePhotoPanel({
       )
 
       // 2. PUT file with progress
-      await putFile(slot.uploadUrl, file, (fraction) => setUploadProgress(fraction))
+      await putFile(
+        slot.uploadUrl,
+        file,
+        (fraction) => setUploadProgress(fraction),
+        'public, max-age=31536000, immutable',
+      )
 
       // 3. Complete upload; the server reads the photo's size from the file
       const completed = await api.post<ReferenceCompleteResponse>(
@@ -1608,6 +1613,8 @@ export function ReferencePhotoPanel({
               src={resolveImageUrl(photoSrc)}
               alt={`Reference for ${currentViewpoint.name}`}
               className="photo-view__img"
+              decoding="async"
+              fetchPriority="high"
               style={{ aspectRatio: `${svgWidth} / ${svgHeight}`, objectFit: 'contain' }}
               onLoad={() => setPhotoState('loaded')}
               onError={() => setPhotoState('error')}

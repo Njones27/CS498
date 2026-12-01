@@ -17,8 +17,15 @@ import { useFetch } from '../lib/useFetch'
 export function LotMapPage() {
   const { lotId = '' } = useParams()
   const path = `/lots/${encodeURIComponent(lotId)}`
-  const detail = useFetch(() => api.get<LotDetail>(path), path)
-  const status = useFetch(() => api.get<LotStatusOut>(`${path}/status`), `${path}/status`)
+  const detail = useFetch(
+    (opts) => api.get<LotDetail>(path, opts?.fresh ? { 'X-Fresh': '1' } : undefined),
+    path,
+  )
+  const status = useFetch(
+    (opts) => api.get<LotStatusOut>(`${path}/status`, opts?.fresh ? { 'X-Fresh': '1' } : undefined),
+    `${path}/status`,
+    `${path}/status`,
+  )
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   // Refetch the layout once per new layoutVersion reported by /status.
@@ -67,6 +74,11 @@ export function LotMapPage() {
   }
   const error = detail.error ?? status.error
   const st = status.data
+  const cachedIsOld =
+    st?.lastObservedAt != null &&
+    detail.data != null &&
+    status.fetchedAt - Date.parse(st.lastObservedAt) > detail.data.lot.staleAfterMinutes * 60_000
+  const isStale = Boolean(st?.isStale || cachedIsOld)
 
   return (
     <Main>
@@ -85,7 +97,7 @@ export function LotMapPage() {
         </p>
       )}
       {st && <SummaryBar status={st} />}
-      {st?.isStale && (
+      {isStale && (
         <p className="notice notice--warn" role="status">
           Some spaces are out of date. Check each space for its age.
         </p>

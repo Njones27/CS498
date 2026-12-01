@@ -1269,6 +1269,13 @@ describe('ReferencePhotoPanel (US-08)', () => {
       expect(v1.keepCrop).toBe(false)
     })
 
+    it('renders the reference photo with async decoding and high fetch priority', () => {
+      renderPanel({ draft: rylanDraftFixture })
+      const img = screen.getByRole('img', { name: 'Reference for North Corner' })
+      expect(img).toHaveAttribute('decoding', 'async')
+      expect(img).toHaveAttribute('fetchpriority', 'high')
+    })
+
     it('Crop offers a rectangle or a custom shape, and closes the menu on a press elsewhere', async () => {
       const { user } = renderPanel()
       await user.click(screen.getByTestId('crop-btn'))

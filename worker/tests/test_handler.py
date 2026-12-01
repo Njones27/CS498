@@ -321,3 +321,23 @@ def test_lost_final_transition_keeps_message_unless_finished(world: World, monke
     assert step(world).outcome == "completed"
     assert len(world.queue) == 1  # job is unfinished, so the message is kept
     assert world.repo.get_snapshot("img-1").finished is False
+
+
+def test_worker_records_original_dimensions_without_writing_to_s3(world: World, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), color=(10, 50, 90)).save(buf, format="JPEG")
+    world.add_snapshot("img-1", data=buf.getvalue())
+
+    def forbid_put(*args, **kwargs):
+        raise AssertionError("worker must stay S3 read-only")
+
+    monkeypatch.setattr(world.adapters.object_store, "put", forbid_put)
+    result = step(world)
+    assert result is not None and result.outcome == "completed"
+    snap = world.repo.get_snapshot("img-1")
+    assert snap is not None
+    assert (snap.image_width, snap.image_height) == (3000, 2000)

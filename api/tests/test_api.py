@@ -442,3 +442,39 @@ def test_test_upload_route_absent_outside_test(adapters):
 
 def test_openapi_matches_committed_contract():
     assert export() == (ROOT / "contract" / "openapi.json").read_text()
+
+
+def test_lots_lists_multiple_published_lots_sorted(client, adapters):
+    from parking_core.models import LayoutVersion, Lot, ParkingSpace, PublishedLayout, Rect
+
+    repo, store = adapters.repository, adapters.object_store
+    for lot_id, name in (("z-lot", "Zeta Lot"), ("a-lot", "Alpha Lot")):
+        repo.put_lot(Lot(lot_id=lot_id, name=name, created_at=NOW))
+        spaces = [
+            ParkingSpace(
+                lot_id=lot_id, space_id="S-01", label="S-01", rect=Rect(x=0, y=0, w=20, h=40)
+            )
+        ]
+        layout = PublishedLayout(
+            lot_id=lot_id,
+            version=1,
+            spaces=spaces,
+            viewpoints=[],
+            published_at=NOW,
+            published_by="admin@x.edu",
+        )
+        key = layout_snapshot_key(lot_id, 1)
+        store.put(key, layout.model_dump_json().encode(), "application/json")
+        repo.publish_layout(
+            lot_id,
+            LayoutVersion(
+                lot_id=lot_id,
+                version=1,
+                published_by="admin@x.edu",
+                published_at=NOW,
+                snapshot_key=key,
+            ),
+        )
+    r = client.get("/lots")
+    assert r.status_code == 200
+    assert [lot["lotId"] for lot in r.json()] == ["a-lot", "test-lot", "z-lot"]

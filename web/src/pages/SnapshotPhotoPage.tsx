@@ -69,6 +69,16 @@ function SnapshotPhoto({ imageId }: { imageId: string }) {
 
   const complete = data?.jobStatus === 'COMPLETE'
   const available = !!photoUrl && data?.jobStatus !== 'EXPIRED' && !photoFailed
+  // Prefer the original pixel dimensions from the API so overlays align when photoUrl points to a
+  // smaller display copy; older snapshots without stored dimensions fall back to naturalWidth/Height.
+  const overlaySize: Size | null =
+    data?.width != null && data?.height != null && data.width > 0 && data.height > 0
+      ? { w: data.width, h: data.height }
+      : size
+  const photoAspectRatio =
+    data?.width != null && data?.height != null && data.width > 0 && data.height > 0
+      ? `${data.width} / ${data.height}`
+      : undefined
   // While a job is still running the photo may simply not be there yet; only a finished (or
   // expired) job without a usable photo is reported as missing.
   const settled = !!data && (data.finished || data.jobStatus === 'EXPIRED')
@@ -112,17 +122,19 @@ function SnapshotPhoto({ imageId }: { imageId: string }) {
         </p>
       )}
       {data && available && (
-        <div className="photo-view">
+        <div className="photo-view" style={photoAspectRatio ? { aspectRatio: photoAspectRatio } : undefined}>
           <img
             src={photoUrl}
             alt={`Uploaded photo of ${data.lotId} / ${data.viewId}`}
             className="photo-view__img"
+            loading="lazy"
+            decoding="async"
             onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
             onError={() => setPhotoFailed(true)}
           />
-          {complete && size && size.w > 0 && size.h > 0 && (
+          {complete && overlaySize && overlaySize.w > 0 && overlaySize.h > 0 && (
             <Overlay
-              size={size}
+              size={overlaySize}
               observations={showOutlines ? data.observations : []}
               boxes={carBoxes(data.detections)}
               labels={labels}

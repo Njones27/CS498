@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite'
+import { defineConfig, type PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
+import { visualizer } from 'rollup-plugin-visualizer'
 
 // The web app always calls `<base>api/...`. In dev, Vite forwards that to the API service
 // (HDD §7.1) and strips the prefix, so the API serves the HDD §6.1 paths at its root.
@@ -35,9 +36,17 @@ const codeServerProxyPlugin = () => ({
   },
 })
 
+const analyze = process.env.ANALYZE === '1'
+
 export default defineConfig({
   base,
-  plugins: [react(), ...(behindProxy ? [codeServerProxyPlugin()] : [])],
+  plugins: [
+    react(),
+    ...(behindProxy ? [codeServerProxyPlugin()] : []),
+    ...(analyze
+      ? [visualizer({ filename: 'dist/stats.html', gzipSize: true, open: false }) as PluginOption]
+      : []),
+  ],
   server: {
     host: true,
     port: 5173,

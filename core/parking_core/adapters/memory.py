@@ -26,6 +26,7 @@ from ..models import (
     JobStatus,
     LayoutVersion,
     Lot,
+    LotState,
     Message,
     ObjectInfo,
     ParkingSpace,
@@ -57,12 +58,14 @@ def image_id_from_raw_key(key: str) -> str:
 class MemoryObjectStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._objects: dict[str, tuple[bytes, str]] = {}
+        self._objects: dict[str, tuple[bytes, str, str | None]] = {}
         self._pending: dict[str, str] = {}  # imageId -> key registered at presign time
 
-    def put(self, key: str, data: bytes, content_type: str) -> None:
+    def put(
+        self, key: str, data: bytes, content_type: str, cache_control: str | None = None
+    ) -> None:
         with self._lock:
-            self._objects[key] = (bytes(data), content_type)
+            self._objects[key] = (bytes(data), content_type, cache_control)
 
     def get(self, key: str) -> bytes:
         with self._lock:
@@ -74,6 +77,10 @@ class MemoryObjectStore:
         with self._lock:
             return self._objects[key][1]
 
+    def cache_control(self, key: str) -> str | None:
+        with self._lock:
+            return self._objects[key][2]
+
     def exists(self, key: str) -> bool:
         with self._lock:
             return key in self._objects
@@ -82,10 +89,16 @@ class MemoryObjectStore:
         with self._lock:
             if key not in self._objects:
                 return None
-            data, content_type = self._objects[key]
+            data, content_type, _cache_control = self._objects[key]
             return ObjectInfo(size_bytes=len(data), content_type=content_type)
 
-    def presign_put(self, key: str, content_type: str, expires_seconds: int = 300) -> str:
+    def presign_put(
+        self,
+        key: str,
+        content_type: str,
+        expires_seconds: int = 300,
+        cache_control: str | None = None,
+    ) -> str:
         try:
             image_id = image_id_from_raw_key(key)
         except ValueError:
@@ -98,7 +111,9 @@ class MemoryObjectStore:
         with self._lock:
             self._objects.pop(key, None)
 
-    def presign_get(self, key: str, expires_seconds: int = 300) -> str:
+    def presign_get(
+        self, key: str, expires_seconds: int = 3600, cache_control: str | None = None
+    ) -> str:
         """Served by the test-only route GET /_test/objects/{key} (APP_ENV=test)."""
         return f"{TEST_OBJECT_PREFIX}{quote(key, safe='/')}"
 
@@ -108,7 +123,7 @@ class MemoryObjectStore:
             key = self._pending.get(image_id)
             if key is None:
                 return False
-            self._objects[key] = (bytes(data), content_type)
+            self._objects[key] = (bytes(data), content_type, None)
             return True
 
 
@@ -277,13 +292,17 @@ class MemoryRepository:
             self._layouts[(lot_id, layout.version)] = layout.model_copy(deep=True)
             self._lots[lot_id] = lot.model_copy(update={"current_layout_version": layout.version})
 
-    def get_published_layout(self, lot_id: str) -> PublishedLayout | None:
+    def get_published_layout(
+        self, lot_id: str, version: int | None = None
+    ) -> PublishedLayout | None:
         """None when the lot is unknown or unpublished; NotPublishedError if the snapshot
         object the lot points at is missing."""
-        lot = self.get_lot(lot_id)
-        if lot is None or lot.current_layout_version is None:
-            return None
-        key = layout_snapshot_key(lot_id, lot.current_layout_version)
+        if version is None:
+            lot = self.get_lot(lot_id)
+            if lot is None or lot.current_layout_version is None:
+                return None
+            version = lot.current_layout_version
+        key = layout_snapshot_key(lot_id, version)
         if self._store is None or not self._store.exists(key):
             raise NotPublishedError(f"layout snapshot missing: {key}")
         return PublishedLayout.model_validate_json(self._store.get(key))
@@ -421,6 +440,14 @@ class MemoryRepository:
             return [
                 c.model_copy(deep=True) for (lid, _), c in self._closures.items() if lid == lot_id
             ]
+
+    def get_lot_state(self, lot_id: str) -> LotState:
+        with self._lock:
+            return LotState(
+                statuses=self.get_statuses(lot_id),
+                closures=self.list_closures(lot_id),
+                overrides=self.list_overrides(lot_id),
+            )
 
     # Draft layout
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None:

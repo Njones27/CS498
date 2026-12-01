@@ -15,6 +15,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter
+from parking_core import keys
+from parking_core.images import IMMUTABLE_CACHE_CONTROL
 from parking_core.interfaces import ObjectStore
 from parking_core.layouts import (
     SnapshotMissingError,
@@ -86,8 +88,13 @@ def _space_out(s: ParkingSpace) -> DraftSpace:
 def _viewpoint_out(v: Viewpoint, store: ObjectStore) -> DraftViewpoint:
     reference = None
     if v.reference_image_key is not None:
+        display_key = keys.display_image_key(v.reference_image_key)
+        try:
+            photo_key = display_key if store.exists(display_key) else v.reference_image_key
+        except Exception:
+            photo_key = v.reference_image_key
         reference = ReferenceImageOut(
-            url=store.presign_get(v.reference_image_key),
+            url=store.presign_get(photo_key, cache_control=IMMUTABLE_CACHE_CONTROL),
             width=v.image_width,
             height=v.image_height,
         )

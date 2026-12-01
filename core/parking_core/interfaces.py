@@ -21,6 +21,7 @@ from .models import (
     JobStatus,
     LayoutVersion,
     Lot,
+    LotState,
     Message,
     ObjectInfo,
     ParkingSpace,
@@ -39,18 +40,28 @@ from .models import (
 
 
 class ObjectStore(Protocol):
-    def put(self, key: str, data: bytes, content_type: str) -> None: ...
+    def put(
+        self, key: str, data: bytes, content_type: str, cache_control: str | None = None
+    ) -> None: ...
     def get(self, key: str) -> bytes: ...
     def exists(self, key: str) -> bool: ...
     def head(self, key: str) -> ObjectInfo | None:
         """Size and content type of the stored object; None if it does not exist."""
         ...
 
-    def presign_put(self, key: str, content_type: str, expires_seconds: int = 300) -> str:
+    def presign_put(
+        self,
+        key: str,
+        content_type: str,
+        expires_seconds: int = 300,
+        cache_control: str | None = None,
+    ) -> str:
         """URL the *browser* can PUT to. Signed with the public endpoint when configured."""
         ...
 
-    def presign_get(self, key: str, expires_seconds: int = 300) -> str: ...
+    def presign_get(
+        self, key: str, expires_seconds: int = 3600, cache_control: str | None = None
+    ) -> str: ...
 
     def delete(self, key: str) -> None:
         """Remove the object. Deleting a key that does not exist is not an error."""
@@ -98,7 +109,9 @@ class Repository(Protocol):
         Raises LookupError if the lot does not exist."""
         ...
 
-    def get_published_layout(self, lot_id: str) -> PublishedLayout | None:
+    def get_published_layout(
+        self, lot_id: str, version: int | None = None
+    ) -> PublishedLayout | None:
         """The lot's current layout snapshot from the object store; None if unpublished."""
         ...
 
@@ -168,6 +181,9 @@ class Repository(Protocol):
     # Admin state overrides (shown over the cameras; a closure still wins)
     def put_override(self, override: StateOverride) -> None: ...
     def list_overrides(self, lot_id: str) -> list[StateOverride]: ...
+    def get_lot_state(self, lot_id: str) -> LotState:
+        """Statuses, closures and overrides for a lot, read together in one query."""
+        ...
 
     # Draft layout (US-07 #7). Draft spaces and viewpoints are the SPACE# / VIEW# items.
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None: ...
