@@ -171,9 +171,9 @@ def test_overrides_do_not_leak_stale_camera_dates_and_count_as_recent_data(
     assert row_a01["state"] == FREE and row_a01["source"] == "admin"
     assert row_a01["observedAt"] is None and row_a01["score"] is None and row_a01["views"] == []
     st_after = status(client, "test-lot")
-    summary_after = next(
-        lot for lot in client.get("/lots").json() if lot["lotId"] == "test-lot"
-    )["summary"]
+    summary_after = next(lot for lot in client.get("/lots").json() if lot["lotId"] == "test-lot")[
+        "summary"
+    ]
     assert st_after["isStale"] is True and summary_after["isStale"] is True
     assert st_after["lastObservedAt"] == summary_after["lastObservedAt"]
     assert summary_after["hasRecentData"] is True
