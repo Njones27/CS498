@@ -54,8 +54,11 @@ def list_overrides(
     repo = adapters.repository
     if repo.get_lot(lot_id) is None:
         raise error(404, "not_found", "Lot not found")
-    overrides = sorted(repo.list_overrides(lot_id), key=lambda o: o.override_id)
-    overrides.sort(key=lambda o: o.starts_at, reverse=True)  # stable: ties stay by id
+    overrides = sorted(
+        repo.list_overrides(lot_id),
+        key=lambda o: (o.starts_at, o.created_at, o.override_id),
+        reverse=True,
+    )
     return [override_out(o, now) for o in overrides]
 
 

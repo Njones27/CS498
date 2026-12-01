@@ -144,3 +144,36 @@ def test_a_scheduled_override_waits_for_its_start(client, admin_headers, clock):
     assert rows(client)["B-01"]["source"] != "admin"
     clock.now = later
     assert rows(client)["B-01"]["source"] == "admin"
+
+
+def test_overrides_do_not_leak_stale_camera_dates_and_count_as_recent_data(
+    client, admin_headers, adapters, settings, clock
+):
+    # No camera photos yet, only admin overrides -> live open% with no camera observations.
+    r = client.post(URL, json=body(["A-01", "A-02"], state="FREE"), headers=admin_headers)
+    assert r.status_code == 201
+    summary = next(lot for lot in client.get("/lots").json() if lot["lotId"] == "test-lot")[
+        "summary"
+    ]
+    st = status(client, "test-lot")
+    assert summary["free"] == 2 and summary["hasRecentData"] is True
+    assert summary["openPercent"] == 14
+    assert summary["isStale"] is False and summary["lastObservedAt"] is None
+    assert st["noObservations"] is True and st["lastObservedAt"] is None and st["isStale"] is False
+
+    # Upload a photo, let it go stale (>30 min), and keep A-01/A-02 overridden by admin.
+    upload_photo(client, admin_headers, "test-lot", "V1", b"v1", NOW)
+    run_worker(adapters, settings, scripted_scorer({"A-01": OCCUPIED, "B-01": OCCUPIED}), clock)
+    clock.now = NOW + timedelta(minutes=45)
+
+    # Stale camera reading on B-01 drives lastObservedAt, while A-01 hides camera metadata.
+    row_a01 = rows(client)["A-01"]
+    assert row_a01["state"] == FREE and row_a01["source"] == "admin"
+    assert row_a01["observedAt"] is None and row_a01["score"] is None and row_a01["views"] == []
+    st_after = status(client, "test-lot")
+    summary_after = next(
+        lot for lot in client.get("/lots").json() if lot["lotId"] == "test-lot"
+    )["summary"]
+    assert st_after["isStale"] is True and summary_after["isStale"] is True
+    assert st_after["lastObservedAt"] == summary_after["lastObservedAt"]
+    assert summary_after["hasRecentData"] is True
