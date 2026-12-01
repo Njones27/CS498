@@ -16,10 +16,12 @@ from .integration_helpers import (
     driver_lots,
     edit_draft,
     publish_ok,
+    quad,
     save_draft,
     space,
     states,
     status,
+    upload_reference,
 )
 
 
@@ -124,8 +126,18 @@ def test_us15_example_north_lot_shows_5_of_18(client, admin_headers, adapters, r
         admin_headers,
         lot_id,
         spaces=[space(sid, i) for i, sid in enumerate(ids)],
-        viewpoints=[],
+        viewpoints=[
+            {
+                "viewId": "V1",
+                "name": "Roof",
+                "outlines": {
+                    sid: [[x, y + 0.25 * (i // 10)] for x, y in quad(i % 10)]
+                    for i, sid in enumerate(ids)
+                },
+            }
+        ],
     )
+    upload_reference(client, admin_headers, lot_id, "V1", b"north-roof-reference")
     publish_ok(client, admin_headers, lot_id)
     _set_states(
         adapters,

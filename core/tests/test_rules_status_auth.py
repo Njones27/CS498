@@ -15,6 +15,7 @@ from parking_core.models import (
     Snapshot,
     SpaceState,
     SpaceStatus,
+    Viewpoint,
 )
 from parking_core.settings import Settings
 from parking_core.state_rules import decide_state
@@ -70,11 +71,13 @@ def make_layout(n, retired=()):
         )
         for i in range(n)
     ]
+    outlines = {space.space_id: [(0, 0), (1, 0), (1, 1), (0, 1)] for space in spaces}
+    viewpoints = [Viewpoint(lot_id="L", view_id=v, name=v, outlines=outlines) for v in ("v",)]
     return PublishedLayout(
         lot_id="L",
         version=3,
         spaces=spaces,
-        viewpoints=[],
+        viewpoints=viewpoints,
         published_at=NOW,
         published_by="a",
     )
