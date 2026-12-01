@@ -107,6 +107,11 @@ def reference_image_key(lot_id: str, view_id: str, sha256: str) -> str:
     return f"reference/{lot_id}/{view_id}/{sha256[:12]}"
 
 
+def reference_staging_key(lot_id: str, view_id: str, sha256: str) -> str:
+    """Staging key for unverified reference photo PUTs before promotion to `reference_image_key`."""
+    return f"reference/{lot_id}/{view_id}/pending/{sha256[:12]}"
+
+
 def display_image_key(original_key: str) -> str:
     """Key for the browser-sized display copy stored next to a reference or raw photo."""
     folder, sep, name = original_key.rpartition("/")
