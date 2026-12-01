@@ -16,12 +16,13 @@ from datetime import datetime
 from urllib.parse import quote
 
 from ..auth import HS256Verifier
-from ..errors import NotPublishedError
+from ..errors import LayoutConflictError, NotPublishedError
 from ..keys import layout_snapshot_key
 from ..models import (
     CarBox,
     ClaimResult,
     Closure,
+    DraftContents,
     DraftMeta,
     JobStatus,
     LayoutVersion,
@@ -219,6 +220,14 @@ class MemoryRepository:
         with self._lock:
             self._lots[lot.lot_id] = lot.model_copy(deep=True)
 
+    def put_unpublished_lot(self, lot: Lot) -> bool:
+        with self._lock:
+            existing = self._lots.get(lot.lot_id)
+            if existing is not None and existing.current_layout_version is not None:
+                return False
+            self._lots[lot.lot_id] = lot.model_copy(deep=True)
+            return True
+
     def put_lot_if_absent(self, lot: Lot) -> bool:
         with self._lock:
             if lot.lot_id in self._lots:
@@ -262,6 +271,8 @@ class MemoryRepository:
             data = current.model_dump(by_alias=False)
             data.update(fields)
             self._viewpoints[(lot_id, view_id)] = Viewpoint.model_validate(data)
+            if meta := self._drafts.get(lot_id):
+                self._drafts[lot_id] = meta.model_copy(update={"contents_key": uuid.uuid4().hex})
             return True
 
     def get_viewpoint(self, lot_id: str, view_id: str) -> Viewpoint | None:
@@ -284,11 +295,34 @@ class MemoryRepository:
             items = [v for (lid, _), v in self._layouts.items() if lid == lot_id]
             return [v.model_copy(deep=True) for v in sorted(items, key=lambda v: v.version)]
 
-    def publish_layout(self, lot_id: str, layout: LayoutVersion) -> None:
+    def get_layout_version(self, lot_id: str, version: int) -> LayoutVersion | None:
+        with self._lock:
+            layout = self._layouts.get((lot_id, version))
+            return layout.model_copy(deep=True) if layout else None
+
+    def publish_layout(
+        self,
+        lot_id: str,
+        layout: LayoutVersion,
+        *,
+        expected_draft: DraftMeta | None = None,
+        updated_draft: DraftMeta | None = None,
+    ) -> None:
         with self._lock:
             lot = self._lots.get(lot_id)
             if lot is None:
                 raise LookupError(f"Cannot publish a layout for unknown lot {lot_id!r}")
+            if (
+                (
+                    lot.current_layout_version is not None
+                    and layout.version <= lot.current_layout_version
+                )
+                or ((lot_id, layout.version) in self._layouts)
+                or (expected_draft is not None and self._drafts.get(lot_id) != expected_draft)
+            ):
+                raise LayoutConflictError("The draft or published version changed")
+            if updated_draft is not None:
+                self._drafts[lot_id] = updated_draft.model_copy(deep=True)
             self._layouts[(lot_id, layout.version)] = layout.model_copy(deep=True)
             self._lots[lot_id] = lot.model_copy(update={"current_layout_version": layout.version})
 
@@ -302,7 +336,8 @@ class MemoryRepository:
             if lot is None or lot.current_layout_version is None:
                 return None
             version = lot.current_layout_version
-        key = layout_snapshot_key(lot_id, version)
+        entry = self.get_layout_version(lot_id, version)
+        key = entry.snapshot_key if entry else layout_snapshot_key(lot_id, version)
         if self._store is None or not self._store.exists(key):
             raise NotPublishedError(f"layout snapshot missing: {key}")
         return PublishedLayout.model_validate_json(self._store.get(key))
@@ -464,6 +499,42 @@ class MemoryRepository:
             self._drafts[meta.lot_id] = meta.model_copy(deep=True)
             return True
 
+    def get_draft_contents(self, meta: DraftMeta) -> DraftContents:
+        lot_id = meta.lot_id
+        with self._lock:
+            return DraftContents(
+                spaces=[
+                    s.model_copy(deep=True) for (lot, _), s in self._spaces.items() if lot == lot_id
+                ],
+                viewpoints=[
+                    v.model_copy(deep=True)
+                    for (lot, _), v in self._viewpoints.items()
+                    if lot == lot_id
+                ],
+            )
+
+    def replace_draft(
+        self, meta: DraftMeta, contents: DraftContents, expected: DraftMeta | None
+    ) -> bool:
+        lot_id = meta.lot_id
+        with self._lock:
+            if self._drafts.get(lot_id) != expected:
+                return False
+            self._spaces = {key: value for key, value in self._spaces.items() if key[0] != lot_id}
+            self._spaces.update(
+                {(lot_id, s.space_id): s.model_copy(deep=True) for s in contents.spaces}
+            )
+            self._viewpoints = {
+                key: value for key, value in self._viewpoints.items() if key[0] != lot_id
+            }
+            self._viewpoints.update(
+                {(lot_id, v.view_id): v.model_copy(deep=True) for v in contents.viewpoints}
+            )
+            self._drafts[lot_id] = meta.model_copy(
+                update={"contents_key": uuid.uuid4().hex}, deep=True
+            )
+            return True
+
     def delete_space(self, lot_id: str, space_id: str) -> None:
         with self._lock:
             self._spaces.pop((lot_id, space_id), None)
@@ -472,6 +543,15 @@ class MemoryRepository:
     def put_proposal_run(self, run: ProposalRun) -> None:
         with self._lock:
             self._proposals[(run.lot_id, run.view_id)] = run.model_copy(deep=True)
+
+    def replace_proposal_run(self, run: ProposalRun, expected_run_id: str | None) -> bool:
+        with self._lock:
+            key = (run.lot_id, run.view_id)
+            active = self._proposals.get(key)
+            if (active.run_id if active else None) != expected_run_id:
+                return False
+            self._proposals[key] = run.model_copy(deep=True)
+            return True
 
     def get_proposal_run(self, lot_id: str, view_id: str) -> ProposalRun | None:
         with self._lock:

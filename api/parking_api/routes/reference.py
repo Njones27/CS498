@@ -9,8 +9,8 @@ from datetime import timedelta
 from fastapi import APIRouter
 from parking_core import keys
 from parking_core.images import IMMUTABLE_CACHE_CONTROL, make_display_image
-from parking_core.interfaces import ObjectStore, Repository
-from parking_core.layouts import read_version
+from parking_core.layouts import SnapshotMissingError, StaleRevisionError, load_draft
+from parking_core.models import DraftContents
 
 from ..deps import AdaptersDep, AdminDep, NowDep, SettingsDep, error
 from ..image_size import image_size
@@ -23,6 +23,7 @@ from ..reference_schemas import (
 )
 from ..schemas import ErrorResponse
 from ..upload_validation import validate_photo_type_and_size
+from .layout import SNAPSHOT_MISSING_MESSAGE, STALE_MESSAGE
 
 router = APIRouter(prefix="/admin/lots/{lot_id}/views/{view_id}/reference", tags=["admin"])
 
@@ -86,9 +87,10 @@ def request_reference_upload(
             "description": (
                 "missing_object: file was never uploaded | hash_mismatch | "
                 "too_large: the stored file is over the size limit | "
-                "unsupported_type: the stored file is not a readable JPEG or PNG"
+                "unsupported_type: the stored file is not a readable JPEG or PNG | stale_revision"
             ),
         },
+        500: {"model": ErrorResponse, "description": "snapshot_missing"},
     },
     summary="Confirm the reference photo arrived and record its size, read from the file",
 )
@@ -102,10 +104,10 @@ def complete_reference_upload(
     now: NowDep,
 ) -> ReferenceCompleteResponse:
     repo = adapters.repository
-    if repo.get_lot(lot_id) is None:
+    lot = repo.get_lot(lot_id)
+    if lot is None:
         raise error(404, "not_found", "Lot not found")
-    vp = repo.get_viewpoint(lot_id, view_id)
-    if vp is None:
+    if repo.get_viewpoint(lot_id, view_id) is None:
         raise error(404, "not_found", "Viewpoint not found")
 
     key = keys.reference_image_key(lot_id, view_id, body.sha256)
@@ -130,24 +132,38 @@ def complete_reference_upload(
     if size is None:
         raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
     width, height = size
-    previous_key = vp.reference_image_key
+    # A draft save and a photo completion both compare the same generation, even though photo
+    # changes keep the editor revision unchanged. Re-read keep_crop after downloading the photo.
+    for _ in range(5):
+        try:
+            draft = load_draft(repo, lot, now)
+        except SnapshotMissingError:
+            raise error(500, "snapshot_missing", SNAPSHOT_MISSING_MESSAGE) from None
+        except StaleRevisionError:
+            continue
+        view = next((v for v in draft.viewpoints if v.view_id == view_id), None)
+        if view is None:
+            raise error(404, "not_found", "Viewpoint not found")
+        photo = view.model_copy(
+            update={
+                "reference_image_key": key,
+                "image_width": width,
+                "image_height": height,
+                "rejected_stalls": [],
+                "crop": view.crop if view.keep_crop else None,
+            }
+        )
+        contents = DraftContents(
+            spaces=draft.spaces,
+            viewpoints=[photo if v.view_id == view_id else v for v in draft.viewpoints],
+        )
+        if repo.replace_draft(draft.meta, contents, draft.meta):
+            break
+    else:
+        raise error(409, "stale_revision", STALE_MESSAGE)
 
-    # Only the photo fields: a draft save running now writes the outlines, and neither write may
-    # put back the other's old value. Stalls rejected on the old photo don't apply to this one.
-    # A crop carries over only when the admin saved it for future uploads.
-    photo_fields: dict[str, object] = {
-        "reference_image_key": key,
-        "image_width": width,
-        "image_height": height,
-        "rejected_stalls": [],
-    }
-    if not vp.keep_crop:
-        photo_fields["crop"] = None
-    if not repo.update_viewpoint(lot_id, view_id, **photo_fields):
-        raise error(404, "not_found", "Viewpoint not found")
-    if previous_key is not None and previous_key != key:
-        delete_replaced_reference(repo, store, lot_id, previous_key)
-
+    # Replaced reference objects remain available. S3 cannot atomically delete an object
+    # with the DynamoDB publication or with another upload of the same content-addressed key.
     url_key = key
     display = make_display_image(data)
     if display is not None:
@@ -169,22 +185,3 @@ def complete_reference_upload(
         view_id=view_id,
         reference_image=ReferenceImageInfo(url=url, width=width, height=height),
     )
-
-
-def delete_replaced_reference(repo: Repository, store: ObjectStore, lot_id: str, key: str) -> None:
-    """Delete the reference photo a new upload replaced, once the new one is stored and the
-    viewpoint points at it, so replaced photos do not pile up in the bucket.
-
-    A photo that any published version of the lot names is kept: the worker aligns lot photos
-    against the version they were queued with, and restoring a version brings its photos back
-    into the draft. Best effort, since the new photo is already in place: a failure is logged
-    and the old object is left behind.
-    """
-    try:
-        for version in repo.list_layout_versions(lot_id):
-            if any(v.reference_image_key == key for v in read_version(store, version).viewpoints):
-                return
-        store.delete(key)
-        store.delete(keys.display_image_key(key))
-    except Exception:
-        log.warning("Could not delete replaced reference photo %s", key, exc_info=True)

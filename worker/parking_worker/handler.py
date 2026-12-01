@@ -12,7 +12,6 @@ from typing import Literal
 from parking_core.errors import NotPublishedError, PermanentJobError
 from parking_core.images import image_dimensions
 from parking_core.interfaces import Aligner, SpaceScorer
-from parking_core.keys import layout_snapshot_key
 from parking_core.models import (
     CarBox,
     Cutoffs,
@@ -276,9 +275,14 @@ def _load_layout(adapters: Adapters, snapshot: Snapshot) -> PublishedLayout:
     every retry would read the same bytes."""
     try:
         if snapshot.layout_version is not None:
-            key = layout_snapshot_key(snapshot.lot_id, snapshot.layout_version)
-            if adapters.object_store.exists(key):
-                return PublishedLayout.model_validate_json(adapters.object_store.get(key))
+            try:
+                pinned = adapters.repository.get_published_layout(
+                    snapshot.lot_id, snapshot.layout_version
+                )
+                if pinned is not None:
+                    return pinned
+            except NotPublishedError:
+                pass
         layout = adapters.repository.get_published_layout(snapshot.lot_id)
     except NotPublishedError:
         layout = None

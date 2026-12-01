@@ -11,9 +11,11 @@ condition expressions and GSI1 sort order match chronological order.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
+import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -29,12 +31,13 @@ from pydantic.alias_generators import to_camel
 
 from .. import keys as k
 from ..auth import CognitoVerifier, HS256Verifier
-from ..errors import NotPublishedError
+from ..errors import LayoutConflictError, NotPublishedError
 from ..interfaces import AuthVerifier
 from ..models import (
     CarBox,
     ClaimResult,
     Closure,
+    DraftContents,
     DraftMeta,
     JobStatus,
     LayoutVersion,
@@ -204,6 +207,17 @@ def draft_meta_condition(expected_revision: int | None) -> dict[str, Any]:
         "ExpressionAttributeNames": {"#rev": "revision"},
         "ExpressionAttributeValues": {":rev": expected_revision},
     }
+
+
+def draft_generation_condition(expected: DraftMeta | None) -> dict[str, Any]:
+    condition = draft_meta_condition(expected.revision if expected else None)
+    if expected:
+        if expected.contents_key is None:
+            condition["ConditionExpression"] += " AND attribute_not_exists(contentsKey)"
+        else:
+            condition["ConditionExpression"] += " AND contentsKey = :contents"
+            condition["ExpressionAttributeValues"][":contents"] = expected.contents_key
+    return condition
 
 
 def proposal_run_item(run: ProposalRun) -> dict[str, Any]:
@@ -472,6 +486,21 @@ class DynamoRepository:
     def put_lot(self, lot: Lot) -> None:
         self._table.put_item(Item=lot_item(lot))
 
+    def put_unpublished_lot(self, lot: Lot) -> bool:
+        try:
+            self._table.put_item(
+                Item=lot_item(lot),
+                ConditionExpression=(
+                    "attribute_not_exists(currentLayoutVersion) OR currentLayoutVersion = :none"
+                ),
+                ExpressionAttributeValues={":none": None},
+            )
+        except ClientError as exc:
+            if is_conditional_failure(exc):
+                return False
+            raise
+        return True
+
     def put_lot_if_absent(self, lot: Lot) -> bool:
         try:
             self._table.put_item(Item=lot_item(lot), ConditionExpression="attribute_not_exists(PK)")
@@ -503,6 +532,9 @@ class DynamoRepository:
         self._put_many(space_item(s) for s in spaces)
 
     def list_spaces(self, lot_id: str) -> list[ParkingSpace]:
+        contents = self._current_draft_contents(lot_id)
+        if contents is not None:
+            return contents.spaces
         return [
             item_to_model(i, ParkingSpace) for i in self._query_prefix(k.lot_pk(lot_id), "SPACE#")
         ]
@@ -523,10 +555,16 @@ class DynamoRepository:
             raise
 
     def get_viewpoint(self, lot_id: str, view_id: str) -> Viewpoint | None:
+        contents = self._current_draft_contents(lot_id)
+        if contents is not None:
+            return next((v for v in contents.viewpoints if v.view_id == view_id), None)
         item = self._get(k.lot_pk(lot_id), k.view_sk(view_id))
         return item_to_model(item, Viewpoint) if item else None
 
     def list_viewpoints(self, lot_id: str) -> list[Viewpoint]:
+        contents = self._current_draft_contents(lot_id)
+        if contents is not None:
+            return contents.viewpoints
         return [item_to_model(i, Viewpoint) for i in self._query_prefix(k.lot_pk(lot_id), "VIEW#")]
 
     def put_layout_version(self, layout: LayoutVersion) -> None:
@@ -536,27 +574,58 @@ class DynamoRepository:
         items = self._query_prefix(k.lot_pk(lot_id), "LAYOUT#")
         return sorted((item_to_model(i, LayoutVersion) for i in items), key=lambda v: v.version)
 
-    def publish_layout(self, lot_id: str, layout: LayoutVersion) -> None:
-        client = self._resource.meta.client
-        try:
-            client.transact_write_items(
-                TransactItems=[
-                    {"Put": {"TableName": self._table_name, "Item": layout_item(layout)}},
-                    {
-                        "Update": {
-                            "TableName": self._table_name,
-                            "Key": {k.PK: k.lot_pk(lot_id), k.SK: k.META},
-                            "UpdateExpression": "SET currentLayoutVersion = :v",
-                            "ConditionExpression": "attribute_exists(PK)",
-                            "ExpressionAttributeValues": {":v": layout.version},
-                        }
-                    },
-                ]
+    def get_layout_version(self, lot_id: str, version: int) -> LayoutVersion | None:
+        item = self._get(k.lot_pk(lot_id), k.layout_sk(version))
+        return item_to_model(item, LayoutVersion) if item else None
+
+    def publish_layout(
+        self,
+        lot_id: str,
+        layout: LayoutVersion,
+        *,
+        expected_draft: DraftMeta | None = None,
+        updated_draft: DraftMeta | None = None,
+    ) -> None:
+        writes = [
+            {
+                "Put": {
+                    "TableName": self._table_name,
+                    "Item": layout_item(layout),
+                    "ConditionExpression": "attribute_not_exists(PK)",
+                }
+            },
+            {
+                "Update": {
+                    "TableName": self._table_name,
+                    "Key": {k.PK: k.lot_pk(lot_id), k.SK: k.META},
+                    "UpdateExpression": "SET currentLayoutVersion = :v",
+                    "ConditionExpression": (
+                        "attribute_exists(PK) AND (attribute_not_exists(currentLayoutVersion) "
+                        "OR currentLayoutVersion = :none OR currentLayoutVersion < :v)"
+                    ),
+                    "ExpressionAttributeValues": {":v": layout.version, ":none": None},
+                }
+            },
+        ]
+        if updated_draft is not None:
+            writes.append(
+                {
+                    "Put": {
+                        "TableName": self._table_name,
+                        "Item": draft_meta_item(updated_draft),
+                        **draft_generation_condition(expected_draft),
+                    }
+                }
             )
+        try:
+            self._resource.meta.client.transact_write_items(TransactItems=writes)
         except ClientError as exc:
-            # The only condition in the transaction is that the lot item exists.
             if is_conditional_failure(exc):
-                raise LookupError(f"Cannot publish a layout for unknown lot {lot_id!r}") from exc
+                if self.get_lot(lot_id) is None:
+                    raise LookupError(
+                        f"Cannot publish a layout for unknown lot {lot_id!r}"
+                    ) from exc
+                raise LayoutConflictError("The draft or published version changed") from exc
             raise
 
     def get_published_layout(
@@ -575,7 +644,8 @@ class DynamoRepository:
             cached = self._layout_cache.get(cache_key)
         if cached is not None:
             return cached
-        key = k.layout_snapshot_key(lot_id, version)
+        entry = self.get_layout_version(lot_id, version)
+        key = entry.snapshot_key if entry else k.layout_snapshot_key(lot_id, version)
         if self._store is None:
             raise NotPublishedError("no object store configured for layout snapshots")
         try:
@@ -786,12 +856,73 @@ class DynamoRepository:
                 return False
             raise
 
+    def _current_draft_contents(self, lot_id: str) -> DraftContents | None:
+        while (meta := self.get_draft_meta(lot_id)) and meta.contents_key:
+            try:
+                return self.get_draft_contents(meta)
+            except KeyError:
+                if self.get_draft_meta(lot_id) == meta:
+                    raise
+        return None
+
+    def get_draft_contents(self, meta: DraftMeta) -> DraftContents:
+        if meta.contents_key:
+            if self._store is None:
+                raise RuntimeError("no object store configured for draft layouts")
+            return DraftContents.model_validate_json(self._store.get(meta.contents_key))
+        pk = k.lot_pk(meta.lot_id)
+        return DraftContents(
+            spaces=[item_to_model(item, ParkingSpace) for item in self._query_prefix(pk, "SPACE#")],
+            viewpoints=[item_to_model(item, Viewpoint) for item in self._query_prefix(pk, "VIEW#")],
+        )
+
+    def replace_draft(
+        self, meta: DraftMeta, contents: DraftContents, expected: DraftMeta | None
+    ) -> bool:
+        store = self._store
+        if store is None:
+            raise RuntimeError("no object store configured for draft layouts")
+        key = f"layouts/drafts/{meta.lot_id}/{uuid.uuid4().hex}.json"
+        updated = meta.model_copy(update={"contents_key": key})
+        store.put(key, contents.model_dump_json().encode(), "application/json")
+        try:
+            self._table.put_item(
+                Item=draft_meta_item(updated), **draft_generation_condition(expected)
+            )
+        except ClientError as exc:
+            if not is_conditional_failure(exc):
+                raise
+            with contextlib.suppress(Exception):
+                store.delete(key)
+            return False
+        if expected and expected.contents_key:
+            with contextlib.suppress(Exception):
+                store.delete(expected.contents_key)
+        return True
+
     def delete_space(self, lot_id: str, space_id: str) -> None:
         self._table.delete_item(Key={k.PK: k.lot_pk(lot_id), k.SK: k.space_sk(space_id)})
 
     # Layout proposer runs
     def put_proposal_run(self, run: ProposalRun) -> None:
         self._table.put_item(Item=proposal_run_item(run))
+
+    def replace_proposal_run(self, run: ProposalRun, expected_run_id: str | None) -> bool:
+        condition = (
+            {"ConditionExpression": "attribute_not_exists(PK)"}
+            if expected_run_id is None
+            else {
+                "ConditionExpression": "runId = :run",
+                "ExpressionAttributeValues": {":run": expected_run_id},
+            }
+        )
+        try:
+            self._table.put_item(Item=proposal_run_item(run), **condition)
+        except ClientError as exc:
+            if is_conditional_failure(exc):
+                return False
+            raise
+        return True
 
     def get_proposal_run(self, lot_id: str, view_id: str) -> ProposalRun | None:
         item = self._get(k.lot_pk(lot_id), k.proposal_sk(view_id))

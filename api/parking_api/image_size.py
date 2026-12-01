@@ -46,36 +46,38 @@ def _png_size(data: bytes) -> tuple[int, int] | None:
 def _jpeg_size(data: bytes) -> tuple[int, int] | None:
     if not data.startswith(b"\xff\xd8"):
         return None
-    orientation = 1
+    orientation: int | None = None
     i = 2
-    while i + 4 <= len(data):
+    while i + 2 <= len(data):
         if data[i] != 0xFF:
             return None
         marker = data[i + 1]
         if marker == 0xFF:  # fill byte before a marker
             i += 1
             continue
-        if marker == 0x01 or 0xD0 <= marker <= 0xD7:  # TEM and RSTn have no length
+        if marker in (_SOS, 0xD9):
+            return None  # scan or end before a frame header
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # TEM, RSTn and SOI have no length
             i += 2
             continue
         (length,) = struct.unpack(">H", data[i + 2 : i + 4])
+        if length < 2 or i + 2 + length > len(data):
+            return None
         segment = data[i + 4 : i + 2 + length]
         if marker in _SOF_MARKERS:
             height, width = struct.unpack(">HH", segment[1:5])  # after the sample precision
             return (height, width) if orientation in _QUARTER_TURNS else (width, height)
-        if marker == _SOS:  # image data started without a frame header
-            return None
-        if marker == _APP1 and segment.startswith(b"Exif\x00\x00"):
+        if orientation is None and marker == _APP1 and segment.startswith(b"Exif\x00\x00"):
             orientation = _exif_orientation(segment[6:])
         i += 2 + length
     return None
 
 
-def _exif_orientation(tiff: bytes) -> int:
-    """The Orientation tag (0x0112) of IFD0; 1 (upright) when it is missing or unreadable."""
+def _exif_orientation(tiff: bytes) -> int | None:
+    """The Orientation tag (0x0112) of IFD0; None when it is missing or unreadable."""
     order = {b"II": "<", b"MM": ">"}.get(tiff[:2])
     if order is None:
-        return 1
+        return None
     try:
         (ifd,) = struct.unpack(order + "I", tiff[4:8])
         (count,) = struct.unpack(order + "H", tiff[ifd : ifd + 2])
@@ -83,8 +85,8 @@ def _exif_orientation(tiff: bytes) -> int:
             entry = ifd + 2 + 12 * n
             # tag, type, count, then a SHORT value left-aligned in the 4-byte value field
             tag, _type, _count, value = struct.unpack(order + "HHIH", tiff[entry : entry + 10])
-            if tag == 0x0112:
+            if tag == 0x0112 and _type == 3 and _count == 1 and 1 <= value <= 8:
                 return value
     except struct.error:
-        return 1
-    return 1
+        return None
+    return None

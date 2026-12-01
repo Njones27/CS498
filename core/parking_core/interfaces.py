@@ -17,6 +17,7 @@ from .models import (
     ClaimResult,
     Closure,
     Crop,
+    DraftContents,
     DraftMeta,
     JobStatus,
     LayoutVersion,
@@ -81,6 +82,10 @@ class JobQueue(Protocol):
 class Repository(Protocol):
     # Lots and layouts
     def put_lot(self, lot: Lot) -> None: ...
+    def put_unpublished_lot(self, lot: Lot) -> bool:
+        """Set seed metadata only when the lot has no published version."""
+        ...
+
     def put_lot_if_absent(self, lot: Lot) -> bool:
         """Conditional create: writes the lot only if no lot with its id exists yet.
         Returns False, writing nothing, when the id is taken."""
@@ -104,7 +109,15 @@ class Repository(Protocol):
     def list_viewpoints(self, lot_id: str) -> list[Viewpoint]: ...
     def put_layout_version(self, layout: LayoutVersion) -> None: ...
     def list_layout_versions(self, lot_id: str) -> list[LayoutVersion]: ...
-    def publish_layout(self, lot_id: str, layout: LayoutVersion) -> None:
+    def get_layout_version(self, lot_id: str, version: int) -> LayoutVersion | None: ...
+    def publish_layout(
+        self,
+        lot_id: str,
+        layout: LayoutVersion,
+        *,
+        expected_draft: DraftMeta | None = None,
+        updated_draft: DraftMeta | None = None,
+    ) -> None:
         """Write the LayoutVersion item and move currentLayoutVersion in one transaction.
         Raises LookupError if the lot does not exist."""
         ...
@@ -185,11 +198,18 @@ class Repository(Protocol):
         """Statuses, closures and overrides for a lot, read together in one query."""
         ...
 
-    # Draft layout (US-07 #7). Draft spaces and viewpoints are the SPACE# / VIEW# items.
+    # Draft layout (US-07 #7). Draft metadata selects one coherent generation.
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None: ...
     def put_draft_meta(self, meta: DraftMeta, expected_revision: int | None) -> bool:
         """Conditional write on `revision`: succeeds only if the stored item's revision equals
         `expected_revision`, or, when that is None, only if no draft meta exists yet."""
+        ...
+
+    def get_draft_contents(self, meta: DraftMeta) -> DraftContents: ...
+    def replace_draft(
+        self, meta: DraftMeta, contents: DraftContents, expected: DraftMeta | None
+    ) -> bool:
+        """Replace the entire draft only if the expected generation is still current."""
         ...
 
     def delete_space(self, lot_id: str, space_id: str) -> None:
@@ -199,6 +219,10 @@ class Repository(Protocol):
     # Layout proposer runs (HDD §4.6): the latest run per viewpoint.
     def put_proposal_run(self, run: ProposalRun) -> None:
         """Store `run` as its viewpoint's latest run, replacing any earlier one."""
+        ...
+
+    def replace_proposal_run(self, run: ProposalRun, expected_run_id: str | None) -> bool:
+        """Install the queued run only if the current one is still the expected run."""
         ...
 
     def get_proposal_run(self, lot_id: str, view_id: str) -> ProposalRun | None: ...

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from parking_core import keys
+from parking_core.errors import LayoutConflictError
 from parking_core.layouts import (
     Draft,
     ValidationFailedError,
@@ -17,6 +18,7 @@ from parking_core.layouts import (
     write_layout,
 )
 from parking_core.models import (
+    DraftContents,
     DraftMeta,
     Lot,
     ParkingSpace,
@@ -107,19 +109,25 @@ def seed_lot(
     for vp in viewpoints:
         if reference_image is not None and vp.reference_image_key is not None:
             store.put(vp.reference_image_key, reference_image, "image/jpeg")
-    repo.put_lot(lot)
-    repo.put_spaces(spaces)
-    for vp in viewpoints:
-        repo.put_viewpoint(vp)
+    if not repo.put_unpublished_lot(lot):
+        raise LayoutConflictError("The lot changed during seed")
     version = next_version(repo, lot_id)
-    if old_meta is not None:
-        # An earlier seed stopped before publishing and someone opened the draft since: this
-        # seed replaced its items, so move its revision on and point it at the new version.
-        repo.put_draft_meta(
-            meta.model_copy(update={"based_on_version": version}),
-            expected_revision=old_meta.revision,
-        )
-    write_layout(repo, store, build_layout(lot_id, version, draft, SEEDED_BY, now))
+    if not repo.replace_draft(meta, DraftContents(spaces=spaces, viewpoints=viewpoints), old_meta):
+        raise LayoutConflictError("The draft changed during seed")
+    installed = repo.get_draft_meta(lot_id)
+    if (
+        installed is None
+        or installed.revision != meta.revision
+        or repo.get_draft_contents(installed) != DraftContents(spaces=spaces, viewpoints=viewpoints)
+    ):
+        raise LayoutConflictError("The draft changed during seed")
+    write_layout(
+        repo,
+        store,
+        build_layout(lot_id, version, draft, SEEDED_BY, now),
+        expected_draft=installed,
+        updated_draft=installed.model_copy(update={"based_on_version": version}),
+    )
     return SeedResult(
         lot_id=lot_id,
         name=lot.name,

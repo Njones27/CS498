@@ -247,18 +247,26 @@ class LayoutVersion(CamelModel):
 
 
 class DraftMeta(CamelModel):
-    """The draft layout's header item (PK LOT#{lotId}, SK DRAFT). The draft's spaces and
-    viewpoints are the lot's SPACE# / VIEW# items; `revision` bumps on every save and guards
-    concurrent editors (`Repository.put_draft_meta`)."""
+    """Draft header and contents generation (PK LOT#{lotId}, SK DRAFT).
+
+    Older drafts without a contents key still use SPACE# and VIEW# rows. Editor saves bump
+    the revision; photo updates change the contents generation at the same revision.
+    """
 
     lot_id: str
     schematic: Schematic = Field(default_factory=Schematic)
     revision: int = 0
+    contents_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     based_on_version: int | None = None
     """Published version this draft started from; None if the lot was never published."""
     updated_at: datetime
     updated_by: str | None = None
     """Admin email of the last save; None until the first save."""
+
+
+class DraftContents(CamelModel):
+    spaces: list[ParkingSpace]
+    viewpoints: list[Viewpoint]
 
 
 class CarBox(CamelModel):

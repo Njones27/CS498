@@ -10,11 +10,14 @@ from pydantic import AwareDatetime, Field, field_validator
 
 
 class ClosureCreate(CamelModel):
-    space_ids: list[str] = Field(min_length=1, description="Spaces to close; duplicates dropped")
+    space_ids: list[str] = Field(
+        min_length=1, max_length=500, description="Spaces to close; duplicates dropped"
+    )
     reason: ClosureReason
     starts_at: AwareDatetime
     ends_at: AwareDatetime | None = Field(
-        default=None, description="Null for an open-ended closure; must be after startsAt"
+        default=None,
+        description="Null for an open-ended closure; must be after startsAt and the current time",
     )
 
     @field_validator("space_ids")

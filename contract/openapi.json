@@ -166,7 +166,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null for an open-ended closure; must be after startsAt",
+            "description": "Null for an open-ended closure; must be after startsAt and the current time",
             "title": "Endsat"
           },
           "reason": {
@@ -177,6 +177,7 @@
             "items": {
               "type": "string"
             },
+            "maxItems": 500,
             "minItems": 1,
             "title": "Spaceids",
             "type": "array"
@@ -2620,6 +2621,66 @@
         "title": "SpaceType",
         "type": "string"
       },
+      "StaleRevisionResponse": {
+        "properties": {
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pydantic error list on 422 validation_error",
+            "title": "Details"
+          },
+          "error": {
+            "const": "stale_revision",
+            "title": "Error",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "originalImageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on 409 duplicate",
+            "title": "Originalimageid"
+          },
+          "uploadedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on 409 duplicate",
+            "title": "Uploadedat"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ],
+        "title": "StaleRevisionResponse",
+        "type": "object"
+      },
       "StatusCounts": {
         "properties": {
           "closed": {
@@ -2763,7 +2824,7 @@
             "title": "Details"
           },
           "error": {
-            "description": "Machine-readable code, e.g. duplicate, session_expired",
+            "const": "validation_failed",
             "title": "Error",
             "type": "string"
           },
@@ -3499,6 +3560,16 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRevisionResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3508,6 +3579,16 @@
               }
             },
             "description": "validation_error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "snapshot_missing"
           }
         },
         "summary": "The lot's editable draft layout",
@@ -3703,6 +3784,16 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRevisionResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3712,6 +3803,16 @@
               }
             },
             "description": "validation_error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "snapshot_missing"
           }
         },
         "summary": "Check the saved draft for errors and warnings, compared with the published layout",
@@ -3805,7 +3906,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ValidationFailedResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationFailedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StaleRevisionResponse"
+                    }
+                  ],
+                  "title": "Response 409 Publish Admin Lots  Lot Id  Layout Publish Post"
                 }
               }
             },
@@ -3820,6 +3929,16 @@
               }
             },
             "description": "validation_error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "snapshot_missing"
           }
         },
         "summary": "Validate the saved draft and publish it as the next version",
@@ -4542,7 +4661,7 @@
                 }
               }
             },
-            "description": "no_reference_photo | proposal_running"
+            "description": "no_reference_photo | proposal_running | photo_changed | proposal_conflict"
           },
           "422": {
             "content": {
@@ -4766,7 +4885,7 @@
                 }
               }
             },
-            "description": "missing_object: file was never uploaded | hash_mismatch | too_large: the stored file is over the size limit | unsupported_type: the stored file is not a readable JPEG or PNG"
+            "description": "missing_object: file was never uploaded | hash_mismatch | too_large: the stored file is over the size limit | unsupported_type: the stored file is not a readable JPEG or PNG | stale_revision"
           },
           "422": {
             "content": {
@@ -4777,6 +4896,16 @@
               }
             },
             "description": "validation_error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "snapshot_missing"
           }
         },
         "summary": "Confirm the reference photo arrived and record its size, read from the file",

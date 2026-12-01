@@ -83,8 +83,7 @@ C01_OUTLINE = [[0.6, 0.1], [0.7, 0.1], [0.7, 0.2], [0.6, 0.2]]
 # --- GET ----------------------------------------------------------------------
 
 
-def test_first_get_creates_draft_meta(client, admin_headers, adapters):
-    assert adapters.repository.get_draft_meta("test-lot") is None
+def test_first_get_loads_seeded_draft_meta(client, admin_headers, adapters):
     d = get_draft(client, admin_headers)
     assert d["lotId"] == "test-lot"
     assert d["revision"] == 0
@@ -221,9 +220,7 @@ def test_lost_race_on_meta_write_returns_409(client, admin_headers, adapters, mo
     body = as_body(get_draft(client, admin_headers))
     space(body, "A-01")["label"] = "lost"
     view(body, "V1")["outlines"].pop("A-01")
-    monkeypatch.setattr(
-        adapters.repository, "put_draft_meta", lambda meta, expected_revision: False
-    )
+    monkeypatch.setattr(adapters.repository, "replace_draft", lambda *args: False)
     r = put(client, admin_headers, body)
     assert r.status_code == 409 and r.json()["error"] == "stale_revision"
     d = get_draft(client, admin_headers)
@@ -787,7 +784,8 @@ def test_restore_then_publish(client, admin_headers, adapters):
     edit(client, admin_headers, mistake)
     publish_ok(client, admin_headers)  # v4
     v4 = client.get("/lots/test-lot").json()["layout"]
-    v4_snapshot = adapters.object_store.get("layouts/test-lot/v4.json")
+    v4_key = adapters.repository.get_layout_version("test-lot", 4).snapshot_key
+    v4_snapshot = adapters.object_store.get(v4_key)
 
     r = client.post(f"{LAYOUT}/versions/3/restore", headers=admin_headers)
     assert r.status_code == 200, r.text
@@ -805,7 +803,7 @@ def test_restore_then_publish(client, admin_headers, adapters):
     assert publish_ok(client, admin_headers)["version"] == 5
     v5 = client.get("/lots/test-lot").json()["layout"]
     assert {**v5, "version": 3} == v3
-    assert adapters.object_store.get("layouts/test-lot/v4.json") == v4_snapshot
+    assert adapters.object_store.get(v4_key) == v4_snapshot
     versions = client.get(f"{LAYOUT}/versions", headers=admin_headers).json()
     assert [v["version"] for v in versions] == [5, 4, 3, 2, 1]
 
@@ -826,8 +824,9 @@ def test_restore_drops_never_published_spaces(client, admin_headers):
     assert len(restored["spaces"]) == 14
 
 
-def lose_snapshot(adapters, monkeypatch, key="layouts/test-lot/v1.json"):
-    """The object store no longer has `key` (a snapshot deleted by hand, say)."""
+def lose_snapshot(adapters, monkeypatch):
+    """The object store no longer has the first published snapshot."""
+    key = adapters.repository.get_layout_version("test-lot", 1).snapshot_key
     store = adapters.object_store
     get, exists = store.get, store.exists
 
@@ -1024,3 +1023,12 @@ def test_sync_off_is_saved_per_space_and_is_not_a_layout_change(client, admin_he
 
     draft = edit(client, admin_headers, sync_on)
     assert "unsynced" not in space(draft, first)
+
+
+@pytest.mark.parametrize("route", ["/draft/validate", "/publish"])
+def test_missing_published_snapshot_is_reported(
+    client, admin_headers, adapters, monkeypatch, route
+):
+    lose_snapshot(adapters, monkeypatch)
+    response = client.post(f"{LAYOUT}{route}", json={"revision": 0}, headers=admin_headers)
+    assert (response.status_code, response.json()) == (500, SNAPSHOT_MISSING)

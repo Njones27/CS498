@@ -196,3 +196,32 @@ def test_find_stalls_falls_back_to_the_viewpoints_crop(client, admin_headers, ad
     assert client.post(URL, headers=admin_headers).status_code == 202
     work(adapters, settings, recorder)
     assert recorder.crops == [saved]
+
+
+def test_find_stalls_explicit_null_ignores_saved_crop(client, admin_headers, adapters, settings):
+    recorder = CropRecorder()
+    adapters.repository.update_viewpoint("test-lot", "V1", crop=Crop(x=0, y=0, w=0.5, h=0.5))
+    assert client.post(URL, headers=admin_headers, json={"crop": None}).status_code == 202
+    work(adapters, settings, recorder)
+    assert recorder.crops == [None]
+
+
+def test_concurrent_request_schedules_only_one_run(client, admin_headers, adapters, monkeypatch):
+    repo = adapters.repository
+    replace_run = repo.replace_proposal_run
+    winning_run_id = None
+
+    def competitor_runs_first(run, expected_run_id):
+        nonlocal winning_run_id
+        monkeypatch.setattr(repo, "replace_proposal_run", replace_run)
+        winner = client.post(URL, headers=admin_headers)
+        assert winner.status_code == 202
+        winning_run_id = winner.json()["runId"]
+        return replace_run(run, expected_run_id)
+
+    monkeypatch.setattr(repo, "replace_proposal_run", competitor_runs_first)
+    loser = client.post(URL, headers=admin_headers)
+    assert loser.status_code == 409
+    assert loser.json()["runId"] == winning_run_id
+    assert repo.get_proposal_run("test-lot", "V1").run_id == winning_run_id
+    assert len(adapters.queue) == 1

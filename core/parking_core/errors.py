@@ -18,3 +18,7 @@ class RetryableJobError(Exception):
 
 class NotPublishedError(Exception):
     """The lot has no published layout."""
+
+
+class LayoutConflictError(Exception):
+    """The draft or published version changed before a layout commit."""

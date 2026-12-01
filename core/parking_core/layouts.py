@@ -1,14 +1,14 @@
 """Draft layouts, validation and publishing (US-07 #7, US-09).
 
-The draft is the only editable copy of a lot's layout: its header is a `DraftMeta` item and
-its spaces and viewpoints are the lot's SPACE# / VIEW# items. Drivers and the worker only
+The draft is the editable copy of a lot's layout. Its metadata identifies a coherent
+set of spaces and viewpoints. Drivers and the worker only
 read published snapshots, so draft edits never reach them until a publish.
 """
 
 from __future__ import annotations
 
-import contextlib
 import math
+import uuid
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -16,11 +16,11 @@ from datetime import datetime
 
 from pydantic import Field
 
-from . import keys
-from .errors import NotPublishedError
+from .errors import LayoutConflictError, NotPublishedError
 from .interfaces import ObjectStore, Repository
 from .models import (
     CamelModel,
+    DraftContents,
     DraftMeta,
     LayoutVersion,
     Lot,
@@ -36,11 +36,11 @@ from .models import (
 
 
 def current_published(repo: Repository, lot_id: str) -> PublishedLayout | None:
-    """The lot's current layout, or None when unpublished or its snapshot is missing."""
+    """The lot's current layout, or None when unpublished."""
     try:
         return repo.get_published_layout(lot_id)
-    except NotPublishedError:
-        return None
+    except NotPublishedError as exc:
+        raise SnapshotMissingError(str(exc)) from exc
 
 
 def new_draft_meta(lot: Lot, published: PublishedLayout | None, now: datetime) -> DraftMeta:
@@ -60,7 +60,11 @@ def ensure_draft_meta(repo: Repository, lot: Lot, now: datetime) -> DraftMeta:
     meta = repo.get_draft_meta(lot.lot_id)
     if meta is not None:
         return meta
-    meta = new_draft_meta(lot, current_published(repo, lot.lot_id), now)
+    try:
+        published = current_published(repo, lot.lot_id)
+    except SnapshotMissingError:
+        published = None  # The editor can still load its draft. Validating and publishing fail.
+    meta = new_draft_meta(lot, published, now)
     if repo.put_draft_meta(meta, expected_revision=None):
         return meta
     # Another request created it between our read and write: use theirs.
@@ -97,7 +101,7 @@ def read_version(store: ObjectStore, version: LayoutVersion) -> PublishedLayout:
 
 @dataclass
 class Draft:
-    """A whole draft: its header plus the lot's SPACE# and VIEW# items."""
+    """A coherent draft header and its spaces and viewpoints."""
 
     meta: DraftMeta
     spaces: list[ParkingSpace]
@@ -105,8 +109,17 @@ class Draft:
 
 
 def load_draft(repo: Repository, lot: Lot, now: datetime) -> Draft:
-    meta = ensure_draft_meta(repo, lot, now)
-    return Draft(meta, repo.list_spaces(lot.lot_id), repo.list_viewpoints(lot.lot_id))
+    for _ in range(5):
+        meta = ensure_draft_meta(repo, lot, now)
+        try:
+            contents = repo.get_draft_contents(meta)
+        except KeyError:
+            if repo.get_draft_meta(lot.lot_id) == meta:
+                raise SnapshotMissingError("Draft contents are missing") from None
+            continue
+        if repo.get_draft_meta(lot.lot_id) == meta:
+            return Draft(meta, contents.spaces, contents.viewpoints)
+    raise StaleRevisionError
 
 
 # --- Validation (brief §8.4) -----------------------------------------------------
@@ -465,10 +478,16 @@ def build_layout(
     )
 
 
-def write_layout(repo: Repository, store: ObjectStore, layout: PublishedLayout) -> LayoutVersion:
-    """Write the snapshot JSON, then the LayoutVersion and the lot's pointer in one
-    transaction (HDD §6.5). Drivers and the worker switch to it at that transaction."""
-    snapshot_key = keys.layout_snapshot_key(layout.lot_id, layout.version)
+def write_layout(
+    repo: Repository,
+    store: ObjectStore,
+    layout: PublishedLayout,
+    *,
+    expected_draft: DraftMeta | None = None,
+    updated_draft: DraftMeta | None = None,
+) -> LayoutVersion:
+    """Stage an immutable candidate, then commit the version, lot pointer and draft together."""
+    snapshot_key = f"layouts/{layout.lot_id}/v{layout.version}-{uuid.uuid4().hex}.json"
     store.put(snapshot_key, layout.model_dump_json().encode(), "application/json")
     version = LayoutVersion(
         lot_id=layout.lot_id,
@@ -477,7 +496,9 @@ def write_layout(repo: Repository, store: ObjectStore, layout: PublishedLayout) 
         published_at=layout.published_at,
         snapshot_key=snapshot_key,
     )
-    repo.publish_layout(layout.lot_id, version)
+    repo.publish_layout(
+        layout.lot_id, version, expected_draft=expected_draft, updated_draft=updated_draft
+    )
     return version
 
 
@@ -499,10 +520,8 @@ def publish_draft(
     ValidationFailedError when it has errors. A snapshot that would not load back (such as a
     value that serializes as null) raises pydantic's ValidationError with nothing written.
 
-    Before writing anything, the draft meta is moved to the next revision with
-    `basedOnVersion` set to the new version, as a conditional write: of two publishes (or a
-    publish and a save) racing on one revision, only one wins. If writing the version then
-    fails, the meta goes back to the version it was based on.
+    The immutable candidate becomes visible only when the draft generation and version are
+    committed together.
     """
     draft = load_draft(repo, lot, now)
     if draft.meta.revision != expected_revision:
@@ -518,18 +537,10 @@ def publish_draft(
     claimed = draft.meta.model_copy(
         update={"revision": draft.meta.revision + 1, "based_on_version": version}
     )
-    if not repo.put_draft_meta(claimed, expected_revision=draft.meta.revision):
-        raise StaleRevisionError
     try:
-        return write_layout(repo, store, layout)
-    except Exception:
-        # The new version does not exist, so the draft must not claim to be based on it. The
-        # revision moves on rather than back, so a window that loaded the claimed revision
-        # can't save over a newer one. Best effort: the write's own error is what is raised.
-        released = draft.meta.model_copy(update={"revision": claimed.revision + 1})
-        with contextlib.suppress(Exception):
-            repo.put_draft_meta(released, expected_revision=claimed.revision)
-        raise
+        return write_layout(repo, store, layout, expected_draft=draft.meta, updated_draft=claimed)
+    except LayoutConflictError:
+        raise StaleRevisionError from None
 
 
 def list_versions(repo: Repository, lot_id: str) -> list[LayoutVersion]:
@@ -567,7 +578,6 @@ def restore_version(
     published_ids = published_space_ids(repo, store, lot_id)
     extra = [s for s in draft.spaces if s.space_id not in restored_ids]
     kept = [s.model_copy(update={"retired": True}) for s in extra if s.space_id in published_ids]
-    dropped = [s.space_id for s in extra if s.space_id not in published_ids]
     spaces = [s.model_copy(update={"lot_id": lot_id}) for s in layout.spaces] + kept
 
     restored_views = {v.view_id for v in layout.viewpoints}
@@ -577,8 +587,6 @@ def restore_version(
         if v.view_id not in restored_views
     ]
 
-    # The meta first, as the claim (like a save or a publish), so a restore that loses to a save
-    # writes nothing. A failure after the claim leaves a partly restored draft; restore again.
     meta = draft.meta.model_copy(
         update={
             "revision": draft.meta.revision + 1,
@@ -588,11 +596,8 @@ def restore_version(
             "updated_by": restored_by,
         }
     )
-    if not repo.put_draft_meta(meta, expected_revision=draft.meta.revision):
+    if not repo.replace_draft(
+        meta, DraftContents(spaces=spaces, viewpoints=viewpoints), draft.meta
+    ):
         raise StaleRevisionError
-    repo.put_spaces(spaces)
-    for v in viewpoints:
-        repo.put_viewpoint(v)
-    for space_id in dropped:
-        repo.delete_space(lot_id, space_id)
     return Draft(meta, spaces, viewpoints)

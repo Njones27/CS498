@@ -80,6 +80,8 @@ def create_closure(
         raise error(404, "not_found", "Lot not found")
     if body.ends_at is not None and body.ends_at <= body.starts_at:
         raise error(422, "invalid_window", "End time must be after start time")
+    if body.ends_at is not None and body.ends_at <= now:
+        raise error(422, "invalid_window", "End time must be in the future")
     found = find_published(repo, lot_id)
     if found is None:
         raise error(409, "not_published", "Publish the lot before closing spaces")

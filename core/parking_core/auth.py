@@ -67,9 +67,9 @@ class HS256Verifier:
             expired = True
         except jwt.InvalidTokenError:
             return None
-        email = claims.get("email") or claims.get("sub")
+        email = claims.get("email", claims.get("sub"))
         groups = claims.get("groups") or []
-        if not isinstance(email, str) or not isinstance(groups, list):
+        if not isinstance(email, str) or not email.strip() or not isinstance(groups, list):
             return None
         return Principal(email=email, groups=[str(g) for g in groups], expired=expired)
 
@@ -136,7 +136,7 @@ class CognitoVerifier:
             return None
         email = claims.get("email")
         groups = claims.get(COGNITO_GROUPS_CLAIM) or []
-        if claims.get("token_use") != "id" or not isinstance(email, str):
+        if claims.get("token_use") != "id" or not isinstance(email, str) or not email.strip():
             return None
         # A signed-in user may change their own email attribute; until the new address is
         # verified it must not become the name admin actions are recorded under.
