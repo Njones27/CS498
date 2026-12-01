@@ -102,10 +102,13 @@ describe('lot list', () => {
     },
   })
 
-  it('shows label, percent, count, stale note and no-data bar without signing in', async () => {
+  it('shows label, percent, count, stale note and segmented bar without signing in', async () => {
     mockFetch({
       'GET /lots': {
-        body: [lot({ isStale: true }), lot({ hasRecentData: false, openPercent: null, free: 0 }, 'Lot B')],
+        body: [
+          lot({ isStale: true }),
+          lot({ hasRecentData: false, openPercent: null, free: 0, occupied: 0, unknown: 10 }, 'Lot B'),
+        ],
       },
     })
     renderApp('/')
@@ -118,6 +121,32 @@ describe('lot list', () => {
     expect(within(rows[1]).queryByText(/% open/)).toBeNull()
     expect(rows[0]).toHaveAttribute('href', '/lots/lot-a')
     expect(screen.queryByText(/sign in/i)).toBeNull()
+
+    const lotBSegments = Array.from(within(rows[1]).getByTestId('lot-bar').querySelectorAll('[data-segment]'))
+    expect(lotBSegments.map((el) => el.getAttribute('data-segment'))).toEqual(['unknown'])
+    expect((lotBSegments[0] as HTMLElement).style.width).toBe('100%')
+  })
+
+  it('renders full-closed-unknown-empty segments left to right with a legend', async () => {
+    mockFetch({
+      'GET /lots': {
+        body: [lot({ occupied: 4, closed: 1, unknown: 2, free: 3, total: 9, openPercent: 33 })],
+      },
+    })
+    renderApp('/')
+    const row = await screen.findByTestId('lot-row')
+    const legend = screen.getByRole('list', { name: 'Bar key' })
+    expect(within(legend).getAllByRole('listitem').map((el) => el.textContent)).toEqual([
+      'Full',
+      'Closed',
+      'Unknown',
+      'Empty',
+    ])
+    const bar = within(row).getByTestId('lot-bar')
+    expect(bar).toHaveAttribute('aria-label', 'Lot A spaces: 4 full, 1 closed, 2 unknown, 3 empty')
+    const segments = Array.from(bar.querySelectorAll<HTMLElement>('[data-segment]'))
+    expect(segments.map((el) => el.dataset.segment)).toEqual(['occupied', 'closed', 'unknown', 'free'])
+    expect(segments.map((el) => el.style.width)).toEqual(['40%', '10%', '20%', '30%'])
   })
 
   it('shows the last readings with their age when none are recent', async () => {
@@ -131,7 +160,9 @@ describe('lot list', () => {
               free: 91, occupied: 57, unknown: 31, total: 179, openPercent: null, hasRecentData: false,
               isStale: true, lastObservedAt: '2026-11-28T22:20:00Z',
             }),
-            lot({ free: 0, total: 10, openPercent: null, hasRecentData: false, lastObservedAt: null }, 'Lot B'),
+            lot({
+              free: 0, occupied: 0, unknown: 10, total: 10, openPercent: null, hasRecentData: false, lastObservedAt: null,
+            }, 'Lot B'),
           ],
         },
       })
@@ -142,10 +173,12 @@ describe('lot list', () => {
       expect(within(rows[0]).getByText('Last reading 9 hours ago')).toBeInTheDocument()
       expect(within(rows[0]).queryByText('Some data out of date')).toBeNull()
       expect(within(rows[0]).queryByText('no recent data')).toBeNull()
-      const meter = within(rows[0]).getByRole('meter')
-      expect(meter).toHaveAttribute('aria-valuenow', '51')
-      expect(meter).toHaveAttribute('aria-valuetext', '51% open, Plenty, last reading 9 hours ago')
-      expect(meter).toHaveClass('bar--old')
+      const bar = within(rows[0]).getByTestId('lot-bar')
+      expect(bar).toHaveAttribute(
+        'aria-label',
+        'Lot A spaces: 57 full, 0 closed, 31 unknown, 91 empty, last reading 9 hours ago',
+      )
+      expect(bar).toHaveClass('bar--old')
       expect(within(rows[1]).getByText('no recent data')).toBeInTheDocument()
     } finally {
       vi.useRealTimers()

@@ -7,6 +7,45 @@ export interface Fullness {
   label: string
 }
 
+export type BarSegmentKind = 'occupied' | 'closed' | 'unknown' | 'free'
+
+export interface BarSegment {
+  kind: BarSegmentKind
+  label: string
+  count: number
+  percent: number
+}
+
+export const BAR_LEGEND: ReadonlyArray<{ kind: BarSegmentKind; label: string }> = [
+  { kind: 'occupied', label: 'Full' },
+  { kind: 'closed', label: 'Closed' },
+  { kind: 'unknown', label: 'Unknown' },
+  { kind: 'free', label: 'Empty' },
+]
+
+/**
+ * Breakdown of a lot's active spaces ordered left-to-right:
+ * full (red) -> closed (yellow) -> unknown (gray) -> empty (green).
+ * Falls back to 100% unknown when all counts are zero.
+ */
+export function lotSegments(summary: LotSummary): BarSegment[] {
+  const counts: Record<BarSegmentKind, number> = {
+    occupied: Math.max(0, summary.occupied),
+    closed: Math.max(0, summary.closed),
+    unknown: Math.max(0, summary.unknown),
+    free: Math.max(0, summary.free),
+  }
+  const total = counts.occupied + counts.closed + counts.unknown + counts.free
+  if (total <= 0) {
+    return [{ kind: 'unknown', label: 'Unknown', count: 0, percent: 100 }]
+  }
+  return BAR_LEGEND.flatMap(({ kind, label }) => {
+    const count = counts[kind]
+    if (count <= 0) return []
+    return [{ kind, label, count, percent: (count / total) * 100 }]
+  })
+}
+
 /** US-15 thresholds: Plenty >= 30%, Filling up 10-29%, Nearly full < 10%. */
 export function fullnessFor(openPercent: number | null): Fullness {
   if (openPercent === null) return { level: 'no-data', label: 'no recent data' }
