@@ -323,6 +323,7 @@ class S3ObjectStore:
         return ObjectInfo(
             size_bytes=int(resp["ContentLength"]),
             content_type=resp.get("ContentType", "binary/octet-stream"),
+            expires_by_lifecycle=bool(resp.get("Expiration")),
         )
 
     def presign_put(

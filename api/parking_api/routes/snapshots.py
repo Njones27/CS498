@@ -113,6 +113,13 @@ def snapshot_photo(
     store = adapters.object_store
     width, height = snap.image_width, snap.image_height
     try:
+        info = store.head(snap.s3_key)
+        if info is None:
+            return None, width, height
+        if info.expires_by_lifecycle:
+            # S3 ages objects independently. A copy made on first view would outlive its source.
+            return store.presign_get(snap.s3_key, cache_control="private, no-store"), width, height
+
         display_key = keys.display_image_key(snap.s3_key)
         if store.exists(display_key):
             return (
@@ -120,10 +127,7 @@ def snapshot_photo(
                 width,
                 height,
             )
-        if not store.exists(snap.s3_key):
-            return None, width, height
-        info = store.head(snap.s3_key)
-        if info is not None and info.size_bytes <= settings.max_upload_bytes:
+        if info.size_bytes <= settings.max_upload_bytes:
             display = make_display_image(store.get(snap.s3_key))
             if display is not None:
                 if width is None or height is None:

@@ -76,3 +76,10 @@ def test_image_dimensions_reads_header_and_exif_orientation():
     assert image_dimensions(_jpeg_bytes(4000, 3000)) == (4000, 3000)
     assert image_dimensions(_jpeg_bytes(3200, 2400, orientation=6)) == (2400, 3200)
     assert image_dimensions(b"not an image") is None
+
+
+def test_pillow_pixel_limit_allows_original_photo_fallback(monkeypatch):
+    data = _jpeg_bytes(20, 20)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert make_display_image(data) is None
+    assert image_dimensions(data) is None

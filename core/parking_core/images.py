@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
 DISPLAY_MAX_SIDE = 2048
 DISPLAY_QUALITY = 80
@@ -23,7 +23,7 @@ def image_dimensions(data: bytes) -> tuple[int, int] | None:
                 return None
             orientation = img.getexif().get(0x0112, 1)
             return (h, w) if orientation in _QUARTER_TURNS else (w, h)
-    except (OSError, UnidentifiedImageError, ValueError):
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
 
 
@@ -65,7 +65,7 @@ def make_display_image(
             disp_w, disp_h = img.size
             out = io.BytesIO()
             img.save(out, format="WEBP", quality=quality, method=4)
-    except (OSError, UnidentifiedImageError, ValueError):
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
     return DisplayImage(
         data=out.getvalue(),

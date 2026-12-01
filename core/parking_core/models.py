@@ -535,6 +535,7 @@ class ObjectInfo(CamelModel):
 
     size_bytes: int
     content_type: str
+    expires_by_lifecycle: bool = False
 
 
 class LotState(NamedTuple):

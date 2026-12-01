@@ -493,9 +493,20 @@ def test_s3_head(aws_creds):
     store = aws.S3ObjectStore(AWS_SETTINGS)
     with Stubber(store._client) as stub:
         stub.add_response("head_object", {"ContentLength": 42, "ContentType": "image/jpeg"})
+        stub.add_response(
+            "head_object",
+            {
+                "ContentLength": 42,
+                "ContentType": "image/jpeg",
+                "Expiration": 'expiry-date="Wed, 02 Dec 2026 00:00:00 GMT", rule-id="raw"',
+            },
+        )
         stub.add_client_error("head_object", service_error_code="404", http_status_code=404)
         info = store.head("raw/L/v/i.jpg")
         assert info is not None and (info.size_bytes, info.content_type) == (42, "image/jpeg")
+        assert not info.expires_by_lifecycle
+        expiring = store.head("raw/L/v/expiring.jpg")
+        assert expiring is not None and expiring.expires_by_lifecycle
         assert store.head("raw/L/v/missing.jpg") is None
 
 

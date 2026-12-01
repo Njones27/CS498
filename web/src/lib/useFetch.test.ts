@@ -86,4 +86,41 @@ describe('useFetch', () => {
     })
     expect(result.current.data).toBe('fresh')
   })
+
+  it('clears cached status on a revalidated 404 even if the initial read resolves later', async () => {
+    const sw = new EventTarget()
+    vi.stubGlobal('navigator', { ...navigator, serviceWorker: sw })
+    const initial = deferred<string>()
+    const { result } = renderHook(() => useFetch(() => initial.promise, 'status', '/lots/lot-a/status'))
+
+    act(() => {
+      sw.dispatchEvent(new MessageEvent('message', {
+        data: {
+          type: 'SW_API_REVALIDATED',
+          pathname: '/api/lots/lot-a/status',
+          status: 404,
+          data: { message: 'Lot not published' },
+        },
+      }))
+    })
+    await act(async () => initial.resolve('cached'))
+    expect(result.current.data).toBeNull()
+    expect(result.current.error).toBe('Lot not published')
+  })
+
+  it('preserves an explicit refresh when a background message arrives afterward', async () => {
+    const sw = new EventTarget()
+    vi.stubGlobal('navigator', { ...navigator, serviceWorker: sw })
+    const { result } = renderHook(() =>
+      useFetch((opts) => Promise.resolve(opts?.fresh ? 'refreshed' : 'cached'), 'lots', '/lots'),
+    )
+    await act(async () => result.current.reload())
+
+    act(() => {
+      sw.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'SW_API_REVALIDATED', pathname: '/api/lots', status: 200, data: 'older' },
+      }))
+    })
+    expect(result.current.data).toBe('refreshed')
+  })
 })

@@ -121,7 +121,7 @@ class BrokenStore:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
-    def exists(self, key: str) -> bool:
+    def head(self, key: str):
         raise RuntimeError("S3 unavailable")
 
 
@@ -244,3 +244,40 @@ def test_detail_falls_back_to_original_if_display_put_fails(
     assert detail["photoUrl"].startswith("/api/_test/objects/raw/test-lot/V1/")
     assert not detail["photoUrl"].endswith(".display.webp")
     assert (detail["width"], detail["height"]) == (3000, 2000)
+
+
+def test_detail_uses_original_for_lifecycle_managed_photos(
+    client, admin_headers, adapters, monkeypatch
+):
+    import hashlib
+    import io
+
+    from parking_core.keys import display_image_key
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 32)).save(buf, format="JPEG")
+    data = buf.getvalue()
+    image_id = upload(client, admin_headers, data=data, sha=hashlib.sha256(data).hexdigest())
+    snapshot = adapters.repository.get_snapshot(image_id)
+    assert snapshot is not None
+    store = adapters.object_store
+    display_key = display_image_key(snapshot.s3_key)
+    head = store.head
+
+    def expiring_head(key):
+        info = head(key)
+        if info is not None and key == snapshot.s3_key:
+            info.expires_by_lifecycle = True
+        return info
+
+    monkeypatch.setattr(store, "head", expiring_head)
+    path = f"/admin/snapshots/{image_id}"
+    detail = client.get(path, headers=admin_headers).json()
+    assert detail["photoUrl"] == f"/api/_test/objects/{snapshot.s3_key}"
+    assert not store.exists(display_key)
+
+    store.put(display_key, b"previous display copy", "image/webp")
+    assert client.get(path, headers=admin_headers).json()["photoUrl"] == detail["photoUrl"]
+    store.delete(snapshot.s3_key)
+    assert client.get(path, headers=admin_headers).json()["photoUrl"] is None
