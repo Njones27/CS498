@@ -54,6 +54,8 @@ YOLO_MAX_DET = 600
 so a busy lot's misread non-car boxes must not push real cars out of the cap."""
 MAX_PIXELS = 100_000_000
 """Photos above 100 MP are refused (a drone frame is ~12-50 MP); checked from the header."""
+SCORING_MAX_SIDE = 2048
+"""Bound full-frame model inputs and work buffers independently of upload size."""
 WARMUP_PX = 64
 """Side of the blank image YoloCarDetector predicts on at load (letterboxed to imgsz)."""
 _MAX_COORD = 1e6  # px; keeps absurd outline coordinates inside int32 for cv2.fillPoly
@@ -508,14 +510,14 @@ class AcpdsYoloScorer:
             f"|low={c.low}|high={c.high}|overlap_cut={c.overlap}|margin={c.margin}"
             f"|require_car_check={c.require_car_check}|yolo_conf={self.yolo_conf}"
             f"|imgsz={self.yolo_imgsz}|input_res={self.input_res or 'native'}"
-            f"|foliage={FOLIAGE_RULE}"
+            f"|max_side={SCORING_MAX_SIDE}|foliage={FOLIAGE_RULE}"
         )
 
     def score(self, image: bytes, outlines: list[AlignedOutline]) -> list[SpaceScore]:
         """Score every outline. Also sets ``last_detections`` to every detection on the photo at
         ``conf >= yolo_conf``, any class (a debug view); only cars count towards overlap."""
         self.last_detections = []
-        bgr = decode_photo(image)
+        bgr = decode_photo(image, max_side=SCORING_MAX_SIDE)
         if not outlines:
             return []
         height, width = bgr.shape[:2]
@@ -554,7 +556,14 @@ class AcpdsYoloScorer:
         from .acpds.transforms import preprocess
 
         height, width = bgr.shape[:2]
-        image = preprocess(torch.from_numpy(bgr_to_rgb_chw(bgr)), res=self.input_res)
+        # torchvision treats an integer size as the short side. Keep this optional resize
+        # downscale-only so an explicit setting cannot undo the decode limit.
+        res = (
+            self.input_res
+            if self.input_res is not None and self.input_res < min(height, width)
+            else None
+        )
+        image = preprocess(torch.from_numpy(bgr_to_rgb_chw(bgr)), res=res)
         rois = torch.from_numpy(acpds_rois(outlines, width, height))
         scores = []
         with torch.no_grad():
