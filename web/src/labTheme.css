@@ -228,11 +228,14 @@ a.button { text-decoration: none; }
 .legend { font-size: 0.85rem; color: var(--muted); }
 
 /* Occupancy bars */
-.bar { height: 6px; border-radius: 99px; background: var(--track); }
-.bar__fill { border-radius: 99px; transition: width 0.6s cubic-bezier(0.3, 1.2, 0.5, 1); }
-.bar--plenty .bar__fill { background: var(--lab-free); }
-.bar--filling .bar__fill { background: var(--lab-closed); }
-.bar--nearly-full .bar__fill { background: var(--lab-occupied); }
+.bar { height: 14px; border-radius: 99px; background: var(--track); }
+.bar__segment { transition: width 0.6s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.bar__segment + .bar__segment { box-shadow: inset 1px 0 0 var(--card); }
+.bar__segment--occupied { background-color: var(--lab-occupied); }
+.bar__segment--closed { background-color: var(--lab-closed); }
+.bar__segment--unknown { background-color: var(--lab-unknown); }
+.bar__segment--free { background-color: var(--lab-free); }
+.bar-legend { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); }
 
 /* Lot map spaces: solid colour blocks with a white label; each state keeps its glyph and closed is hatched. */
 .space__rect { stroke: var(--card); stroke-width: 2; }

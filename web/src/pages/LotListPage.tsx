@@ -4,7 +4,7 @@ import type { LotListItem } from '../api/schemas'
 import { DynamicButton } from '../components/lab/DynamicButton'
 import { ScrambleText } from '../components/lab/ScrambleText'
 import { Main } from '../components/Main'
-import { displayOpenPercent, fullnessFor, lastReadingPercent } from '../lib/fullness'
+import { BAR_LEGEND, displayOpenPercent, fullnessFor, lastReadingPercent, lotSegments } from '../lib/fullness'
 import { relativeTime } from '../lib/relativeTime'
 import { useFetch } from '../lib/useFetch'
 
@@ -31,6 +31,16 @@ export function LotListPage() {
       )}
       {loading && !data && <p>Loading…</p>}
       {data && data.length === 0 && <p>No lots are published yet.</p>}
+      {data && data.length > 0 && (
+        <ul className="bar-legend" aria-label="Bar key">
+          {BAR_LEGEND.map(({ kind, label }) => (
+            <li key={kind} className="bar-legend__item">
+              <span className={`bar__swatch bar__segment--${kind}`} aria-hidden="true" />
+              <span>{label}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       <ul className="lot-list" role="list">
         {data?.map((lot) => <LotRow key={lot.lotId} lot={lot} now={fetchedAt} />)}
       </ul>
@@ -54,6 +64,11 @@ function LotRow({ lot, now }: { lot: LotListItem; now: number }) {
     summary.lastObservedAt != null &&
     now - Date.parse(summary.lastObservedAt) > lot.staleAfterMinutes * 60_000
   const isStale = summary.isStale || cachedIsOld
+  const segments = lotSegments(summary)
+  const breakdown = `${summary.occupied} full, ${summary.closed} closed, ${summary.unknown} unknown, ${summary.free} empty`
+  const barLabel = lastReading
+    ? `${lot.name} spaces: ${breakdown}, ${lastReading.toLowerCase()}`
+    : `${lot.name} spaces: ${breakdown}`
 
   return (
     <li>
@@ -63,19 +78,20 @@ function LotRow({ lot, now }: { lot: LotListItem; now: number }) {
           <ScrambleText className="lot-row__count" text={`${summary.free}/${summary.total} open`} />
         </div>
         <div
-          className={`bar bar--${fullness.level}${lastReading ? ' bar--old' : ''}`}
-          role="meter"
-          aria-label={`${lot.name} open spaces`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={hasData ? pct : undefined}
-          aria-valuetext={
-            hasData
-              ? `${pct}% open, ${fullness.label}${lastReading ? `, ${lastReading.toLowerCase()}` : ''}`
-              : 'no recent data'
-          }
+          className={`bar${lastReading ? ' bar--old' : ''}`}
+          role="img"
+          aria-label={barLabel}
+          data-testid="lot-bar"
         >
-          <div className="bar__fill" style={{ width: hasData ? `${pct}%` : '100%' }} />
+          {segments.map((seg) => (
+            <div
+              key={seg.kind}
+              className={`bar__segment bar__segment--${seg.kind}`}
+              data-segment={seg.kind}
+              style={{ width: `${seg.percent}%` }}
+              title={`${seg.count} ${seg.label.toLowerCase()}`}
+            />
+          ))}
         </div>
         <div className="lot-row__bottom">
           {hasData ? (

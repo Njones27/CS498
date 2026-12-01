@@ -1,9 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { fullnessFor } from './fullness'
+import { fullnessFor, lotSegments } from './fullness'
+import type { LotSummary } from '../api/schemas'
 import { STATE_VISUALS, visualFor } from './status'
 import { relativeTime } from './relativeTime'
 import { sha256Hex } from './sha256'
 import { resolveUploadUrl } from './putFile'
+
+describe('lotSegments', () => {
+  const baseSummary: LotSummary = {
+    free: 0,
+    occupied: 0,
+    unknown: 0,
+    closed: 0,
+    total: 0,
+    openPercent: null,
+    hasRecentData: true,
+    isStale: false,
+  }
+
+  it('orders segments occupied, closed, unknown, free and skips zeros', () => {
+    expect(lotSegments({ ...baseSummary, free: 3, occupied: 4, closed: 1, unknown: 2, total: 9 })).toEqual([
+      { kind: 'occupied', label: 'Full', count: 4, percent: 40 },
+      { kind: 'closed', label: 'Closed', count: 1, percent: 10 },
+      { kind: 'unknown', label: 'Unknown', count: 2, percent: 20 },
+      { kind: 'free', label: 'Empty', count: 3, percent: 30 },
+    ])
+
+    expect(lotSegments({ ...baseSummary, free: 3, occupied: 7, total: 10 })).toEqual([
+      { kind: 'occupied', label: 'Full', count: 7, percent: 70 },
+      { kind: 'free', label: 'Empty', count: 3, percent: 30 },
+    ])
+  })
+
+  it('falls back to 100% unknown when a lot has no spaces', () => {
+    expect(lotSegments(baseSummary)).toEqual([
+      { kind: 'unknown', label: 'Unknown', count: 0, percent: 100 },
+    ])
+  })
+})
 
 describe('fullnessFor', () => {
   it.each([

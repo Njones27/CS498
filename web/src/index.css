@@ -145,15 +145,33 @@ a { color: var(--accent); }
 .lot-row__top, .lot-row__bottom { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
 .lot-row__name { font-weight: 700; }
 .lot-row__count { color: var(--muted); }
-.bar { height: 12px; border-radius: 6px; background: var(--track); overflow: hidden; }
-.bar__fill { height: 100%; }
-.bar--plenty .bar__fill { background: var(--plenty); }
-.bar--filling .bar__fill { background: var(--filling); }
-.bar--nearly-full .bar__fill { background: var(--nearly-full); }
-.bar--old .bar__fill { opacity: 0.55; }
-.bar--no-data .bar__fill {
-  background: repeating-linear-gradient(45deg, var(--no-data) 0 6px, var(--no-data-alt) 6px 12px);
+.bar { display: flex; height: 14px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.bar__segment { height: 100%; }
+.bar__segment + .bar__segment { box-shadow: inset 1px 0 0 var(--surface); }
+.bar--old .bar__segment { opacity: 0.55; }
+.bar__segment--occupied {
+  background-color: var(--nearly-full);
+  background-image:
+    repeating-linear-gradient(45deg, rgba(80, 10, 10, 0.28) 0 2px, transparent 2px 6px),
+    repeating-linear-gradient(-45deg, rgba(80, 10, 10, 0.28) 0 2px, transparent 2px 6px);
 }
+.bar__segment--closed {
+  background-color: var(--filling);
+  background-image: repeating-linear-gradient(-45deg, rgba(80, 48, 0, 0.28) 0 3px, transparent 3px 7px);
+}
+.bar__segment--unknown {
+  background-color: var(--no-data);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.45) 1.5px, transparent 1.5px);
+  background-size: 6px 6px;
+  background-position: 1px 1px;
+}
+.bar__segment--free {
+  background-color: var(--plenty);
+  background-image: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.28) 0 2px, transparent 2px 6px);
+}
+.bar-legend { list-style: none; padding: 0; margin: 0 0 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; font-size: 0.85rem; color: var(--muted); }
+.bar-legend__item { display: inline-flex; align-items: center; gap: 0.4rem; }
+.bar__swatch { display: inline-block; width: 1.4rem; height: 0.8rem; border-radius: 99px; flex-shrink: 0; }
 .level { font-weight: 600; }
 .level--plenty { color: var(--plenty); }
 .level--filling { color: var(--filling); }
