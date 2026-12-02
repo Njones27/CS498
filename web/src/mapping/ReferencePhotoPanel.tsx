@@ -1,3 +1,4 @@
+import { resolveObjectUrl } from '../api/base'
 import { useEffect, useId, useRef, useState } from 'react'
 import { api, errorMessage } from '../api/client'
 import { putFile } from '../lib/putFile'
@@ -119,15 +120,6 @@ function reshape(
     step,
   )
   return from.map((c, i) => (moving.includes(i) ? [round4(c[0] + dx), round4(c[1] + dy)] : c))
-}
-
-function resolveImageUrl(url: string | null | undefined): string {
-  if (!url) return ''
-  if (url.startsWith('/api/') || url.startsWith('/_test/')) {
-    const base = (import.meta.env.BASE_URL ?? '/').replace(/\/$/, '')
-    return `${base}${url}`
-  }
-  return url
 }
 
 /** The object a signed URL points at: the URL without its signature (the query string). */
@@ -1610,7 +1602,7 @@ export function ReferencePhotoPanel({
             >
             <img
               key={photoAttempt}
-              src={resolveImageUrl(photoSrc)}
+              src={resolveObjectUrl(photoSrc)}
               alt={`Reference for ${currentViewpoint.name}`}
               className="photo-view__img"
               decoding="async"
