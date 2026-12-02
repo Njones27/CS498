@@ -59,6 +59,8 @@ TYPE_ATTR = "entityType"
 TTL_ATTR = "expiresAt"
 _KEY_ATTRS = {k.PK, k.SK, k.GSI1PK, k.GSI1SK, TYPE_ATTR, TTL_ATTR}
 LAYOUT_CACHE_SIZE = 128  # Maximum number of published layout snapshots cached in memory
+_STS_EXPIRY_BUFFER_SECONDS = 60.0
+_SESSION_TOKEN_MAX_CACHE_SECONDS = 300.0
 
 
 # --- item (de)serialization ---------------------------------------------------
@@ -280,7 +282,27 @@ class S3ObjectStore:
         # for up to half their TTL gives every request in that window the identical URL so the
         # browser cache hits, using only public botocore APIs.
         self._presign_lock = threading.Lock()
-        self._presign_cache: dict[tuple[str, int, str | None], tuple[str, float]] = {}
+        self._presign_cache: dict[
+            tuple[str, int, str | None, tuple[str, str | None] | None], tuple[str, float]
+        ] = {}
+
+    def _signer_cred_state(self) -> tuple[tuple[str, str | None] | None, float | None]:
+        """Return ((access_key, session_token), max_cache_seconds) for the active S3 signer."""
+        creds = getattr(getattr(self._signer, "_request_signer", None), "_credentials", None)
+        if creds is None:
+            return None, None
+        frozen = creds.get_frozen_credentials()
+        cred_id = (frozen.access_key, frozen.token)
+        expiry = getattr(creds, "_expiry_time", None)
+        if isinstance(expiry, datetime):
+            expiry_utc = (
+                expiry.replace(tzinfo=UTC) if expiry.tzinfo is None else expiry.astimezone(UTC)
+            )
+            remaining = (expiry_utc - datetime.now(UTC)).total_seconds()
+            return cred_id, max(0.0, remaining - _STS_EXPIRY_BUFFER_SECONDS)
+        if frozen.token is not None:
+            return cred_id, _SESSION_TOKEN_MAX_CACHE_SECONDS
+        return cred_id, None
 
     def _invalidate_presign(self, key: str) -> None:
         with self._presign_lock:
@@ -353,7 +375,8 @@ class S3ObjectStore:
     def presign_get(
         self, key: str, expires_seconds: int = 3600, cache_control: str | None = None
     ) -> str:
-        cache_key = (key, expires_seconds, cache_control)
+        cred_id, cred_cap = self._signer_cred_state()
+        cache_key = (key, expires_seconds, cache_control, cred_id)
         now = time.monotonic()
         with self._presign_lock:
             cached = self._presign_cache.get(cache_key)
@@ -365,9 +388,11 @@ class S3ObjectStore:
         url = self._signer.generate_presigned_url(
             "get_object", Params=params, ExpiresIn=expires_seconds
         )
-        # Keep cached for half the signed TTL (capped at 30 min) so returned URLs still have plenty
-        # of lifetime remaining.
+        # Keep cached for half the signed TTL (capped at 30 min, and bounded by STS expiry) so
+        # returned URLs still have plenty of lifetime remaining without serving expired STS tokens.
         ttl = min(expires_seconds / 2, 1800.0)
+        if cred_cap is not None:
+            ttl = min(ttl, cred_cap)
         if ttl > 0:
             with self._presign_lock:
                 if len(self._presign_cache) >= 1024:

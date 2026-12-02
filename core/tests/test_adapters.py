@@ -682,6 +682,43 @@ def test_s3_presign_get_caches_url_and_sets_cache_control(aws_creds):
         stub.assert_no_pending_responses()
 
 
+def test_s3_presign_get_respects_sts_rotation_and_expiry(aws_creds):
+    from botocore.credentials import RefreshableCredentials
+
+    state = {
+        "access_key": "AKIA_ONE",
+        "secret_key": "secret-one",
+        "token": "sts-token-one",
+        "expiry_time": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+    }
+    creds = RefreshableCredentials.create_from_metadata(
+        metadata=dict(state),
+        refresh_using=lambda: dict(state),
+        method="sts-assume-role",
+    )
+    store = aws.S3ObjectStore(AWS_SETTINGS)
+    store._signer._request_signer._credentials = creds
+
+    # Within the 60s STS expiry buffer: must not cache an almost-expired token.
+    url_1 = store.presign_get("reference/L/V1/abc")
+    assert "X-Amz-Security-Token=sts-token-one" in url_1
+    assert store._presign_cache == {}
+
+    # Rotating credentials yields a new cached entry keyed by the new token.
+    state.update(
+        {
+            "access_key": "AKIA_TWO",
+            "secret_key": "secret-two",
+            "token": "sts-token-two",
+            "expiry_time": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        }
+    )
+    url_2 = store.presign_get("reference/L/V1/abc")
+    assert "X-Amz-Security-Token=sts-token-two" in url_2
+    assert url_2 != url_1
+    assert store.presign_get("reference/L/V1/abc") == url_2
+
+
 def test_get_lot_state_dynamo_single_query(aws_creds):
     repo = aws.DynamoRepository(AWS_SETTINGS)
     raw_status = {
