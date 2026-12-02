@@ -74,11 +74,15 @@ def uncrop(
     for s in stalls:
         polygon = _poly(s.polygon, box, size)
         whole = _poly(s.whole_polygon, box, size) if s.whole_polygon else None
-        partial = s.partial
-        if partial and not touches_photo_edge(polygon):
-            # Cut off by the crop's border, not the photo's: the admin drew the crop round the
-            # lot, so this is no stall of it.
+        if s.whole_polygon and any(
+            (x < 0 and x0 > 0)
+            or (x > 1 and x1 < width)
+            or (y < 0 and y0 > 0)
+            or (y > 1 and y1 < height)
+            for x, y in s.whole_polygon
+        ):
             continue
+        partial = touches_photo_edge(polygon)
         paint = (
             [
                 tuple(v for pt in _poly([(a, b), (c, d)], box, size) for v in pt)
@@ -92,7 +96,7 @@ def uncrop(
             s.model_copy(
                 update={
                     "polygon": polygon,
-                    "whole_polygon": whole,
+                    "whole_polygon": whole if partial else None,
                     "partial": partial,
                     "paint": paint,
                     "map_rect": Rect(

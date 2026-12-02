@@ -121,6 +121,8 @@ def _visible_part(poly: np.ndarray, width: int, height: int) -> np.ndarray | Non
 
 
 def _in_frame_share(poly: np.ndarray, width: int, height: int) -> float:
+    if not np.isfinite(poly).all():
+        return 0.0
     area = cv2.contourArea(poly.astype(np.float32))
     if area <= 0:
         return 0.0

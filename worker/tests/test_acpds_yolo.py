@@ -695,3 +695,12 @@ def test_real_models_score_pklot_fixture():
     assert occupied and max(occupied) > 0.5
     assert empty and min(empty) < 0.5
     assert scorer.model_version.startswith("acpds_yolo|acpds=96901e9003a3|yolo=401cea9ab23a|")
+
+
+def test_cutoff_stall_shifted_two_pixels_is_clipped_before_scoring(monkeypatch):
+    sc = scorer()
+    monkeypatch.setattr(sc, "acpds_scores", lambda _bgr, outlines: [0.9 for _ in outlines])
+    cut = [(0.8, 0.2), (1.02, 0.2), (1.02, 0.6), (0.8, 0.6)]
+    seen = sc.score(png(blank()), [outline("CUT", cut, in_frame=False)])[0]
+    assert seen.acpds_score == pytest.approx(0.9)
+    assert not seen.in_frame
