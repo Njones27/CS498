@@ -299,6 +299,13 @@ describe('straightenFromPhoto', () => {
     expect(r.draft.spaces.every((s) => v.outlineReview[s.spaceId]?.status === 'pending')).toBe(true)
   })
 
+  it.each([null, 0, -1, Infinity])('rejects invalid photo width %s before fitting', (width) => {
+    const lot = obliqueLot(2, 0)
+    const view = lot.viewpoints[0]
+    view.referenceImage = { url: '/p', width, height: 720 }
+    expect(straightenFromPhoto(lot, 'V1')).toMatch(/valid dimensions/)
+  })
+
   it('needs a photo and enough outlines, and keeps names like "Gate"', () => {
     const lot = obliqueLot(2, 0)
     expect(straightenFromPhoto(lot, 'V1')).toBe(`Outline at least ${MIN_STRAIGHTEN} spaces on this photo first (4 so far).`)

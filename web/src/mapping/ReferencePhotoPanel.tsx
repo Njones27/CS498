@@ -685,7 +685,7 @@ export function ReferencePhotoPanel({
       // the draft here: `draft` is from before the save above, so its revision is stale by now.
       onReferenceUploaded({ lotId, viewId: completed.viewId, referenceImage: completed.referenceImage })
       // Find the stalls on it straight away (HDD §4.6), as if the admin had pressed Find stalls.
-      void finder.find()
+      void finder.find(undefined, true)
     } catch (err) {
       setErrorMsg(errorMessage(err))
     } finally {
