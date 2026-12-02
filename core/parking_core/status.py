@@ -126,7 +126,12 @@ def build_status(
     ]
     last_observed = max(observed) if observed else None
     processing = any(
-        s.job_status in _IN_FLIGHT and (last_observed is None or s.capture_time > last_observed)
+        s.job_status in _IN_FLIGHT
+        and (
+            (s.rescore_of is not None and s.layout_version == layout.version)
+            or last_observed is None
+            or s.capture_time > last_observed
+        )
         for s in recent_snapshots
     )
     return {
