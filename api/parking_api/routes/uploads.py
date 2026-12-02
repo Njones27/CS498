@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -12,6 +13,7 @@ from parking_core.interfaces import Repository
 from parking_core.models import EXPIRED, JobStatus, Snapshot, effective_status
 
 from ..deps import AdaptersDep, AdminDep, NowDep, SettingsDep, error
+from ..image_size import image_size
 from ..jobs import enqueue_job
 from ..schemas import ErrorResponse, UploadCompleteResponse, UploadRequest, UploadSlot
 from ..upload_validation import validate_photo_type_and_size
@@ -137,7 +139,8 @@ def request_upload(
             "description": (
                 "not_pending | missing_object: the file was never uploaded | "
                 "size_mismatch: the stored file size differs from sizeBytes | "
-                "unsupported_type: the stored file is not JPEG or PNG"
+                "hash_mismatch: the stored file SHA-256 differs from sha256 | "
+                "unsupported_type: the stored file is not a valid JPEG or PNG matching contentType"
             ),
         },
         410: {"model": ErrorResponse, "description": "expired"},
@@ -162,7 +165,12 @@ def complete_upload(
     if info.size_bytes != snap.size_bytes:
         raise error(409, "size_mismatch", "The uploaded file is not the size that was declared")
     media_type = info.content_type.split(";", 1)[0].strip().lower()
-    if media_type not in settings.allowed_upload_types:
+    if media_type not in settings.allowed_upload_types or media_type != snap.content_type:
+        raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
+    data = adapters.object_store.get(snap.s3_key)
+    if hashlib.sha256(data).hexdigest() != snap.sha256:
+        raise error(409, "hash_mismatch", "Uploaded file does not match its hash")
+    if image_size(data, media_type) is None:
         raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
     lot = repo.get_lot(snap.lot_id)
     moved = repo.transition_job(

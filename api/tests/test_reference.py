@@ -248,6 +248,32 @@ def test_complete_hash_mismatch(client, admin_headers, adapters):
     assert r.json()["message"] == "Uploaded file does not match its hash"
 
 
+def test_staged_reference_upload_does_not_overwrite_existing_photo(client, admin_headers, adapters):
+    published_key = _published_key(adapters)
+    original_bytes = adapters.object_store.get(published_key)
+    sha = hashlib.sha256(original_bytes).hexdigest()
+
+    slot = client.post(
+        "/admin/lots/test-lot/views/V1/reference",
+        json={"contentType": "image/jpeg", "sizeBytes": len(original_bytes), "sha256": sha},
+        headers=admin_headers,
+    )
+    assert slot.status_code == 201
+    corrupt = b"corrupt!" * (len(original_bytes) // 8 + 1)
+    put = client.put(
+        slot.json()["uploadUrl"].removeprefix("/api"),
+        content=corrupt,
+        headers={"Content-Type": "image/jpeg"},
+    )
+    assert put.status_code == 204
+    # Existing published object stays intact even before/after /complete rejects the bad upload.
+    assert adapters.object_store.get(published_key) == original_bytes
+    comp = _complete(client, admin_headers, sha)
+    assert comp.status_code == 409 and comp.json()["error"] == "hash_mismatch"
+    assert adapters.object_store.get(published_key) == original_bytes
+    assert not adapters.object_store.exists(keys.reference_staging_key("test-lot", "V1", sha))
+
+
 def test_content_addressing_and_reupload(client, admin_headers, adapters):
     # Upload photo 1
     key1 = keys.reference_image_key("test-lot", "V1", SAMPLE_HASH)
