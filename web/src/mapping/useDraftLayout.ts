@@ -146,9 +146,13 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
   const inFlight = useRef<Promise<DraftLayout | null> | null>(null)
   /** editsRef when the in-flight save started: the edits it carries. */
   const inFlightEdits = useRef(0)
+  const failedAutosaveEdits = useRef<number | null>(null)
   const lotRef = useRef(lotId)
   useEffect(() => {
     lotRef.current = lotId
+    inFlight.current = null
+    failedAutosaveEdits.current = null
+    setSaving(false)
   }, [lotId])
 
   const replace = (next: DraftLayout | null) => {
@@ -173,6 +177,7 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
         replace(d)
         resetHistory()
         editsRef.current = 0
+        failedAutosaveEdits.current = null
         setDirtyTracked(false)
         setStale(false)
         setSaveError(null)
@@ -261,8 +266,8 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
       return inFlight.current.then((saved) => (saved ? saveDraft() : null))
     }
     const current = draftRef.current
-    if (!current) return Promise.resolve(null)
     const savedLot = lotRef.current
+    if (!current || current.lotId !== savedLot) return Promise.resolve(null)
     const editsAtStart = editsRef.current
     const refsAtStart = refsRef.current
     inFlightEdits.current = editsAtStart
@@ -271,7 +276,7 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
     const run = api
       .put<DraftLayout>(draftPath(savedLot), toDraftUpdate(current))
       .then((saved) => {
-        if (lotRef.current !== savedLot) return null
+        if (inFlight.current !== run) return null
         if (editsRef.current === editsAtStart) {
           // Photos picked up during the save are newer than the ones this response carries.
           const local = draftRef.current
@@ -299,14 +304,17 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
         return saved
       })
       .catch((e: unknown) => {
-        if (lotRef.current !== savedLot) return null
+        if (inFlight.current !== run) return null
+        failedAutosaveEdits.current = editsAtStart
         if (e instanceof ApiError && e.code === 'stale_revision') setStale(true)
         setSaveError(errorMessage(e))
         return null
       })
       .finally(() => {
-        inFlight.current = null
-        setSaving(false)
+        if (inFlight.current === run) {
+          inFlight.current = null
+          setSaving(false)
+        }
       })
     inFlight.current = run
     return run
@@ -372,7 +380,7 @@ export function useDraftLayout(lotId: string, options?: UseDraftLayoutOptions): 
       return
     }
     const timer = setTimeout(() => {
-      if (dirtyRef.current && !stale) {
+      if (dirtyRef.current && editsRef.current !== failedAutosaveEdits.current) {
         void save()
       }
     }, debounceMs)

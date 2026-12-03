@@ -117,6 +117,8 @@ def _to_ground(boxes: np.ndarray, frame: GroundFrame) -> list[Car]:
         x0, y0, x1, y1 = box
         pts = frame.to_frame(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
         cx, cy = frame.to_frame(np.array([[(x0 + x1) / 2, (y0 + y1) / 2]]))[0]
+        if not np.isfinite(pts).all() or not np.isfinite([cx, cy]).all():
+            continue
         span = pts.max(axis=0) - pts.min(axis=0)
         cars.append(Car(float(cx), float(cy), float(0.7 * span[0]), float(0.7 * span[1])))
     return cars

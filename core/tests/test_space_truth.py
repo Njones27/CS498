@@ -18,6 +18,7 @@ from parking_core.models import (
     SpaceState,
     SpaceStatus,
     StateOverride,
+    Viewpoint,
 )
 from parking_core.settings import Settings
 from parking_core.status import build_status, lot_summary
@@ -34,8 +35,15 @@ def make_layout(n: int) -> PublishedLayout:
         ParkingSpace(lot_id="L", space_id=f"s{i}", label=str(i), rect=Rect(x=0, y=0, w=1, h=1))
         for i in range(n)
     ]
+    outlines = {space.space_id: [(0, 0), (1, 0), (1, 1), (0, 1)] for space in spaces}
+    viewpoints = [Viewpoint(lot_id="L", view_id=v, name=v, outlines=outlines) for v in ("V1", "V2")]
     return PublishedLayout(
-        lot_id="L", version=3, spaces=spaces, viewpoints=[], published_at=NOW, published_by="a"
+        lot_id="L",
+        version=3,
+        spaces=spaces,
+        viewpoints=viewpoints,
+        published_at=NOW,
+        published_by="a",
     )
 
 
@@ -70,7 +78,7 @@ def override(sids, state=OCC, oid="ov_1", ends_in_min: float | None = 60, **kw) 
         starts_at=kw.pop("starts_at", NOW - timedelta(minutes=5)),
         ends_at=None if ends_in_min is None else NOW + timedelta(minutes=ends_in_min),
         created_by="a@x.edu",
-        created_at=NOW,
+        created_at=kw.pop("created_at", NOW),
         **kw,
     )
 
@@ -161,12 +169,65 @@ def test_admin_override_beats_the_cameras():
     for sid in ("s0", "s1"):
         assert by_id[sid]["state"] is OCC and by_id[sid]["source"] == "admin"
         assert by_id[sid]["stale"] is False  # an admin's word is never out of date
+        assert by_id[sid]["observedAt"] is None
+        assert by_id[sid]["score"] is None
+        assert by_id[sid]["views"] == []
         assert by_id[sid]["override"] == {
             "state": OCC,
             "endsAt": NOW + timedelta(minutes=60),
             "note": "event staff",
         }
     assert out["isStale"] is False
+
+
+def test_admin_override_clears_camera_dates_when_all_observed_spaces_are_overridden():
+    statuses = [reading(f"s{i}", FREE, "V1", age_min=90) for i in range(3)]
+    ov = [override(["s0", "s1", "s2"], OCC)]
+    by_id, status_out = rows(statuses, overrides=ov)
+    assert all(by_id[s]["observedAt"] is None and by_id[s]["views"] == [] for s in by_id)
+    assert status_out["lastObservedAt"] is None
+    assert status_out["noObservations"] is True
+    assert status_out["isStale"] is False
+
+    summary = lot_summary(make_lot(), make_layout(3), statuses, [], NOW, ov)
+    assert summary["hasRecentData"] is True
+    assert summary["openPercent"] == 0
+    assert summary["isStale"] is False
+    assert summary["lastObservedAt"] is None
+
+
+def test_admin_override_without_camera_photos_counts_as_recent_data():
+    ov = [override(["s0"], FREE, oid="ov_free"), override(["s1"], OCC, oid="ov_occ")]
+    _, status_out = rows([], overrides=ov)
+    assert status_out["lastObservedAt"] is None
+    assert status_out["noObservations"] is True
+    assert status_out["isStale"] is False
+
+    summary = lot_summary(make_lot(), make_layout(3), [], [], NOW, ov)
+    assert summary["free"] == 1 and summary["occupied"] == 1 and summary["unknown"] == 1
+    assert summary["hasRecentData"] is True
+    assert summary["openPercent"] == 33
+    assert summary["isStale"] is False
+    assert summary["lastObservedAt"] is None
+
+
+def test_status_and_summary_ignore_closed_and_overridden_camera_dates():
+    statuses = [
+        reading("s0", OCC, "V1", age_min=90),  # overridden by admin
+        reading("s1", OCC, "V1", age_min=90),  # active stale camera space
+        reading("s2", FREE, "V1", age_min=10),  # closed space (newer camera photo)
+    ]
+    cls = [closure(["s2"])]
+    ov = [override(["s0"], FREE)]
+    _, status_out = rows(statuses, cls, ov)
+    summary = lot_summary(make_lot(), make_layout(3), statuses, cls, NOW, ov)
+
+    expected_at = NOW - timedelta(minutes=90)
+    assert status_out["lastObservedAt"] == expected_at
+    assert summary["lastObservedAt"] == expected_at
+    assert status_out["noObservations"] is False
+    assert status_out["isStale"] is True and summary["isStale"] is True
+    assert summary["hasRecentData"] is True and summary["openPercent"] == 50
 
 
 def test_closure_beats_an_override():
@@ -187,10 +248,20 @@ def test_ended_expired_and_future_overrides_do_not_apply():
     assert all(by_id[s]["state"] is FREE and by_id[s]["source"] == "camera" for s in by_id)
 
 
-def test_overlapping_overrides_latest_start_wins():
+def test_overlapping_overrides_latest_start_then_latest_created_wins():
     early = override(["s0"], FREE, oid="ov_a", starts_at=NOW - timedelta(minutes=30))
     late = override(["s0"], OCC, oid="ov_b", starts_at=NOW - timedelta(minutes=2))
     for order in ([early, late], [late, early]):
+        by_id, _ = rows([], overrides=order)
+        assert by_id["s0"]["state"] is OCC
+
+    older_created = override(
+        ["s0"], FREE, oid="ov_z", starts_at=NOW, created_at=NOW - timedelta(minutes=5)
+    )
+    newer_created = override(
+        ["s0"], OCC, oid="ov_a", starts_at=NOW, created_at=NOW - timedelta(minutes=1)
+    )
+    for order in ([older_created, newer_created], [newer_created, older_created]):
         by_id, _ = rows([], overrides=order)
         assert by_id["s0"]["state"] is OCC
 
@@ -205,3 +276,23 @@ def test_lot_summary_counts_overrides():
         [override(["s0", "s1"], OCC)],
     )
     assert summary["occupied"] == 2 and summary["free"] == 1 and summary["openPercent"] == 33
+
+
+def test_removed_view_outlines_no_longer_contribute_to_status():
+    layout = make_layout(3)
+    del layout.viewpoints[1].outlines["s0"]
+    for view in layout.viewpoints:
+        del view.outlines["s1"]
+    readings = [
+        reading("s0", OCC, "V2", age_min=0),
+        reading("s0", FREE, "V1", age_min=1),
+        reading("s1", OCC, "V1"),
+        reading("s1", FREE, None),
+    ]
+    status = build_status(make_lot(), layout, readings, [], [], NOW)
+    assert [(row["state"], row["views"]) for row in status["spaces"]] == [
+        (FREE, ["V1"]),
+        (UNK, []),
+        (UNK, []),
+    ]
+    assert lot_summary(make_lot(), layout, readings, [], NOW)["free"] == 1

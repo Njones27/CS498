@@ -38,10 +38,15 @@ export class CicdStack extends BaseStack {
         const subjectPrefix = configString(stackConfig, 'GitHubSubjectPrefix', `repo:${repo}`);
         if (!subjectPrefix.startsWith('repo:')) throw new Error('[config] Cicd.GitHubSubjectPrefix must start with repo:');
 
-        const provider = new iam.CfnOIDCProvider(this, 'GitHubOidcProvider', {
-            url: `https://${GITHUB_OIDC_HOST}`,
-            clientIdList: ['sts.amazonaws.com'],
-        });
+        const existingProviderArn = stackConfig.GitHubOidcProviderArn === undefined
+            ? undefined : configString(stackConfig, 'GitHubOidcProviderArn');
+        const providerArn = existingProviderArn
+            ? iam.OpenIdConnectProvider.fromOpenIdConnectProviderArn(this, 'ExistingGitHubOidcProvider', existingProviderArn)
+                .openIdConnectProviderArn
+            : new iam.CfnOIDCProvider(this, 'GitHubOidcProvider', {
+                url: `https://${GITHUB_OIDC_HOST}`,
+                clientIdList: ['sts.amazonaws.com'],
+            }).attrArn;
 
         const cdkRoleArns = CI_ASSUMABLE_CDK_ROLES.map(
             (kind) => `arn:${this.partition}:iam::${this.account}:role/cdk-${CDK_QUALIFIER}-${kind}-role-${this.account}-${this.region}`,
@@ -51,7 +56,7 @@ export class CicdStack extends BaseStack {
             roleName: this.withProjectPrefix('GitHubDeploy'),
             description: `GitHub Actions deploy role for ${repo}, environment ${environment}`,
             maxSessionDuration: cdk.Duration.hours(2),
-            assumedBy: new iam.WebIdentityPrincipal(provider.attrArn, {
+            assumedBy: new iam.WebIdentityPrincipal(providerArn, {
                 // Exact match: only jobs that run in this repository's GitHub environment may assume the role.
                 // The environment itself is limited to the main branch (script/setup_initial.sh prints how).
                 StringEquals: {

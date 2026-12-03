@@ -317,11 +317,14 @@ class MemoryRepository:
             s = self._snapshots.get(image_id)
             return s.model_copy(deep=True) if s else None
 
-    def list_snapshots(self, lot_id: str, limit: int = 50) -> list[Snapshot]:
+    def list_snapshots(self, lot_id: str, limit: int | None = 50) -> list[Snapshot]:
+        if limit is not None and limit <= 0:
+            return []
         with self._lock:
             items = [s for s in self._snapshots.values() if s.lot_id == lot_id]
-            items.sort(key=lambda s: s.capture_time, reverse=True)
-            return [s.model_copy(deep=True) for s in items[:limit]]
+            items.sort(key=lambda s: (s.capture_time, s.image_id), reverse=True)
+            sliced = items if limit is None else items[:limit]
+            return [s.model_copy(deep=True) for s in sliced]
 
     def get_latest_snapshot(self, lot_id: str) -> Snapshot | None:
         items = self.list_snapshots(lot_id, limit=1)
@@ -351,6 +354,7 @@ class MemoryRepository:
             data = snap.model_dump(by_alias=False)
             data.update(fields)
             data["job_status"] = to_state
+            data["image_id"] = image_id
             self._snapshots[image_id] = Snapshot.model_validate(data)
             return True
 

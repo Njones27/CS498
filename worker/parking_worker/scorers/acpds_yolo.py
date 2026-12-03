@@ -54,6 +54,8 @@ YOLO_MAX_DET = 600
 so a busy lot's misread non-car boxes must not push real cars out of the cap."""
 MAX_PIXELS = 100_000_000
 """Photos above 100 MP are refused (a drone frame is ~12-50 MP); checked from the header."""
+SCORING_MAX_SIDE = 2048
+"""Bound full-frame model inputs and work buffers independently of upload size."""
 WARMUP_PX = 64
 """Side of the blank image YoloCarDetector predicts on at load (letterboxed to imgsz)."""
 _MAX_COORD = 1e6  # px; keeps absurd outline coordinates inside int32 for cv2.fillPoly
@@ -178,6 +180,20 @@ def on_photo(polygon: Sequence[Point]) -> bool:
         -ON_PHOTO_EPS <= x <= 1 + ON_PHOTO_EPS and -ON_PHOTO_EPS <= y <= 1 + ON_PHOTO_EPS
         for x, y in polygon
     )
+
+
+def visible_outline(outline: AlignedOutline, width: int, height: int) -> AlignedOutline | None:
+    if outline.in_frame or on_photo(outline.polygon):
+        return outline
+    # A small alignment shift can move the border of an already-cut-off stall outside the photo.
+    # Clip that drift before pooling; a materially out-of-frame outline still has no ACPDS score.
+    points = np.asarray(outline.polygon, dtype=np.float32)
+    clipped = np.clip(points, 0.0, 1.0)
+    if not (np.abs(points - clipped) * [width, height] <= 2.001).all():
+        return None
+    if cv2.contourArea(clipped) <= 0:
+        return None
+    return outline.model_copy(update={"polygon": [tuple(map(float, point)) for point in clipped]})
 
 
 def acpds_rois(outlines: Sequence[AlignedOutline], width: int, height: int) -> np.ndarray:
@@ -508,14 +524,14 @@ class AcpdsYoloScorer:
             f"|low={c.low}|high={c.high}|overlap_cut={c.overlap}|margin={c.margin}"
             f"|require_car_check={c.require_car_check}|yolo_conf={self.yolo_conf}"
             f"|imgsz={self.yolo_imgsz}|input_res={self.input_res or 'native'}"
-            f"|foliage={FOLIAGE_RULE}"
+            f"|max_side={SCORING_MAX_SIDE}|foliage={FOLIAGE_RULE}"
         )
 
     def score(self, image: bytes, outlines: list[AlignedOutline]) -> list[SpaceScore]:
         """Score every outline. Also sets ``last_detections`` to every detection on the photo at
         ``conf >= yolo_conf``, any class (a debug view); only cars count towards overlap."""
         self.last_detections = []
-        bgr = decode_photo(image)
+        bgr = decode_photo(image, max_side=SCORING_MAX_SIDE)
         if not outlines:
             return []
         height, width = bgr.shape[:2]
@@ -527,13 +543,13 @@ class AcpdsYoloScorer:
         # outline running off the photo gets no ACPDS score, only its car overlap; nor does a
         # stall hidden under a tree (occlusion), where ACPDS would be scoring the leaves.
         hidden = hidden_by_foliage(bgr, outlines)
-        scored = [
-            (o.in_frame or on_photo(o.polygon)) and not under
+        visible = [
+            None if under else visible_outline(o, width, height)
             for o, under in zip(outlines, hidden, strict=True)
         ]
-        visible = [o for o, yes in zip(outlines, scored, strict=True) if yes]
-        scores = iter(self.acpds_scores(bgr, visible)) if visible else iter(())
-        acpds = [float(next(scores)) if yes else None for yes in scored]
+        candidates = [o for o in visible if o is not None]
+        scores = iter(self.acpds_scores(bgr, candidates)) if candidates else iter(())
+        acpds = [float(next(scores)) if o is not None else None for o in visible]
         found = [d for d in self.car_detector(bgr) if d.conf >= self.yolo_conf]
         overlaps = car_overlaps(outlines, found, width, height, self.overlap_mode, self.yolo_conf)
         self.last_detections = [detection_box(d, width, height) for d in found]
@@ -554,7 +570,14 @@ class AcpdsYoloScorer:
         from .acpds.transforms import preprocess
 
         height, width = bgr.shape[:2]
-        image = preprocess(torch.from_numpy(bgr_to_rgb_chw(bgr)), res=self.input_res)
+        # torchvision treats an integer size as the short side. Keep this optional resize
+        # downscale-only so an explicit setting cannot undo the decode limit.
+        res = (
+            self.input_res
+            if self.input_res is not None and self.input_res < min(height, width)
+            else None
+        )
+        image = preprocess(torch.from_numpy(bgr_to_rgb_chw(bgr)), res=res)
         rois = torch.from_numpy(acpds_rois(outlines, width, height))
         scores = []
         with torch.no_grad():

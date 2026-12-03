@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 from datetime import timedelta
@@ -63,7 +64,7 @@ def request_reference_upload(
 
     validate_photo_type_and_size(body.content_type, body.size_bytes, settings)
 
-    key = keys.reference_image_key(lot_id, view_id, body.sha256)
+    key = keys.reference_staging_key(lot_id, view_id, body.sha256)
     ttl = settings.upload_url_ttl_seconds
     upload_url = adapters.object_store.presign_put(
         key,
@@ -109,27 +110,44 @@ def complete_reference_upload(
         raise error(404, "not_found", "Viewpoint not found")
 
     key = keys.reference_image_key(lot_id, view_id, body.sha256)
+    staging_key = keys.reference_staging_key(lot_id, view_id, body.sha256)
     store = adapters.object_store
-    info = store.head(key)
+    upload_key = staging_key
+    info = store.head(staging_key)
+    if info is None:
+        upload_key = key
+        info = store.head(key)
     if info is None:
         raise error(409, "missing_object", "The photo has not finished uploading")
+
     # A presigned PUT cannot cap the body, so the reserved size proves nothing: check the stored
     # object before reading it. The whole object is then at most max_upload_bytes.
+    def _reject(code: str, message: str) -> None:
+        if upload_key != key:
+            with contextlib.suppress(Exception):
+                store.delete(upload_key)
+        raise error(409, code, message)
+
     if info.size_bytes > settings.max_upload_bytes:
-        raise error(409, "too_large", settings.too_large_message)
+        _reject("too_large", settings.too_large_message)
     media_type = info.content_type.split(";", 1)[0].strip().lower()
     if media_type not in settings.allowed_upload_types:
-        raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
+        _reject("unsupported_type", "Photos must be JPEG or PNG")
 
-    data = store.get(key)
+    data = store.get(upload_key)
     actual_hash = hashlib.sha256(data).hexdigest()
     if actual_hash != body.sha256:
-        raise error(409, "hash_mismatch", "Uploaded file does not match its hash")
+        _reject("hash_mismatch", "Uploaded file does not match its hash")
     # The outlines and the worker's aligner depend on these, so they come from the file.
     size = image_size(data, media_type)
     if size is None:
-        raise error(409, "unsupported_type", "Photos must be JPEG or PNG")
+        _reject("unsupported_type", "Photos must be JPEG or PNG")
     width, height = size
+    if upload_key != key:
+        if not store.exists(key):
+            store.put(key, data, media_type, cache_control=IMMUTABLE_CACHE_CONTROL)
+        with contextlib.suppress(Exception):
+            store.delete(upload_key)
     previous_key = vp.reference_image_key
 
     # Only the photo fields: a draft save running now writes the outlines, and neither write may

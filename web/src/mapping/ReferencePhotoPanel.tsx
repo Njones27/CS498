@@ -1,3 +1,4 @@
+import { resolveObjectUrl } from '../api/base'
 import { useEffect, useId, useRef, useState } from 'react'
 import { api, errorMessage } from '../api/client'
 import { putFile } from '../lib/putFile'
@@ -119,15 +120,6 @@ function reshape(
     step,
   )
   return from.map((c, i) => (moving.includes(i) ? [round4(c[0] + dx), round4(c[1] + dy)] : c))
-}
-
-function resolveImageUrl(url: string | null | undefined): string {
-  if (!url) return ''
-  if (url.startsWith('/api/') || url.startsWith('/_test/')) {
-    const base = (import.meta.env.BASE_URL ?? '/').replace(/\/$/, '')
-    return `${base}${url}`
-  }
-  return url
 }
 
 /** The object a signed URL points at: the URL without its signature (the query string). */
@@ -693,7 +685,7 @@ export function ReferencePhotoPanel({
       // the draft here: `draft` is from before the save above, so its revision is stale by now.
       onReferenceUploaded({ lotId, viewId: completed.viewId, referenceImage: completed.referenceImage })
       // Find the stalls on it straight away (HDD §4.6), as if the admin had pressed Find stalls.
-      void finder.find()
+      void finder.find(undefined, true)
     } catch (err) {
       setErrorMsg(errorMessage(err))
     } finally {
@@ -1610,7 +1602,7 @@ export function ReferencePhotoPanel({
             >
             <img
               key={photoAttempt}
-              src={resolveImageUrl(photoSrc)}
+              src={resolveObjectUrl(photoSrc)}
               alt={`Reference for ${currentViewpoint.name}`}
               className="photo-view__img"
               decoding="async"

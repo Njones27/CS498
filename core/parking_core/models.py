@@ -38,6 +38,7 @@ class CamelModel(BaseModel):
         alias_generator=to_camel,
         populate_by_name=True,
         serialize_by_alias=True,
+        allow_inf_nan=False,
         extra="ignore",  # durable JSON (layout snapshots) must survive field removals
     )
 

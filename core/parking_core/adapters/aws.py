@@ -18,13 +18,14 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
+from functools import cache
 from typing import Any
 
 import boto3
-from boto3.dynamodb.conditions import Attr, Key
+from boto3.dynamodb.conditions import Key
 from botocore.config import Config
 from botocore.exceptions import ClientError, ParamValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 from .. import keys as k
@@ -59,15 +60,15 @@ TYPE_ATTR = "entityType"
 TTL_ATTR = "expiresAt"
 _KEY_ATTRS = {k.PK, k.SK, k.GSI1PK, k.GSI1SK, TYPE_ATTR, TTL_ATTR}
 LAYOUT_CACHE_SIZE = 128  # Maximum number of published layout snapshots cached in memory
+_STS_EXPIRY_BUFFER_SECONDS = 60.0
+_SESSION_TOKEN_MAX_CACHE_SECONDS = 300.0
 
 
 # --- item (de)serialization ---------------------------------------------------
 
 
 def format_dt(value: datetime) -> str:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return f"{k.utc_isoformat(value)}Z"
 
 
 def to_dynamo(value: Any) -> Any:
@@ -78,9 +79,12 @@ def to_dynamo(value: Any) -> Any:
         return value.value
     if isinstance(value, datetime):
         return format_dt(value)
-    if isinstance(value, float):
-        return Decimal(str(value))
-    if isinstance(value, int | str | Decimal):
+    if isinstance(value, float | Decimal):
+        decimal = Decimal(str(value))
+        if not decimal.is_finite():
+            raise ValueError("DynamoDB numbers must be finite")
+        return decimal
+    if isinstance(value, int | str):
         return value
     if isinstance(value, BaseModel):
         return to_dynamo(value.model_dump(by_alias=True))
@@ -89,6 +93,13 @@ def to_dynamo(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [to_dynamo(v) for v in value]
     raise TypeError(f"cannot store {type(value).__name__} in DynamoDB")
+
+
+@cache
+def _field_adapter(model: type[BaseModel], name: str) -> TypeAdapter:
+    return TypeAdapter(
+        model.model_fields[name].rebuild_annotation(), config=ConfigDict(allow_inf_nan=False)
+    )
 
 
 def from_dynamo(value: Any) -> Any:
@@ -222,7 +233,7 @@ def proposal_transition_update(
     sets = ["#st = :to"]
     for i, (name, value) in enumerate(sorted(fields.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(ProposalRun, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     placeholders = []
     for i, status in enumerate(sorted(st.value for st in from_statuses)):
@@ -280,7 +291,27 @@ class S3ObjectStore:
         # for up to half their TTL gives every request in that window the identical URL so the
         # browser cache hits, using only public botocore APIs.
         self._presign_lock = threading.Lock()
-        self._presign_cache: dict[tuple[str, int, str | None], tuple[str, float]] = {}
+        self._presign_cache: dict[
+            tuple[str, int, str | None, tuple[str, str | None] | None], tuple[str, float]
+        ] = {}
+
+    def _signer_cred_state(self) -> tuple[tuple[str, str | None] | None, float | None]:
+        """Return ((access_key, session_token), max_cache_seconds) for the active S3 signer."""
+        creds = getattr(getattr(self._signer, "_request_signer", None), "_credentials", None)
+        if creds is None:
+            return None, None
+        frozen = creds.get_frozen_credentials()
+        cred_id = (frozen.access_key, frozen.token)
+        expiry = getattr(creds, "_expiry_time", None)
+        if isinstance(expiry, datetime):
+            expiry_utc = (
+                expiry.replace(tzinfo=UTC) if expiry.tzinfo is None else expiry.astimezone(UTC)
+            )
+            remaining = (expiry_utc - datetime.now(UTC)).total_seconds()
+            return cred_id, max(0.0, remaining - _STS_EXPIRY_BUFFER_SECONDS)
+        if frozen.token is not None:
+            return cred_id, _SESSION_TOKEN_MAX_CACHE_SECONDS
+        return cred_id, None
 
     def _invalidate_presign(self, key: str) -> None:
         with self._presign_lock:
@@ -353,7 +384,8 @@ class S3ObjectStore:
     def presign_get(
         self, key: str, expires_seconds: int = 3600, cache_control: str | None = None
     ) -> str:
-        cache_key = (key, expires_seconds, cache_control)
+        cred_id, cred_cap = self._signer_cred_state()
+        cache_key = (key, expires_seconds, cache_control, cred_id)
         now = time.monotonic()
         with self._presign_lock:
             cached = self._presign_cache.get(cache_key)
@@ -365,9 +397,11 @@ class S3ObjectStore:
         url = self._signer.generate_presigned_url(
             "get_object", Params=params, ExpiresIn=expires_seconds
         )
-        # Keep cached for half the signed TTL (capped at 30 min) so returned URLs still have plenty
-        # of lifetime remaining.
+        # Keep cached for half the signed TTL (capped at 30 min, and bounded by STS expiry) so
+        # returned URLs still have plenty of lifetime remaining without serving expired STS tokens.
         ttl = min(expires_seconds / 2, 1800.0)
+        if cred_cap is not None:
+            ttl = min(ttl, cred_cap)
         if ttl > 0:
             with self._presign_lock:
                 if len(self._presign_cache) >= 1024:
@@ -562,9 +596,6 @@ class DynamoRepository:
     def get_published_layout(
         self, lot_id: str, version: int | None = None
     ) -> PublishedLayout | None:
-        # Note: Returned PublishedLayout instances are cached in-memory and shared across
-        # callers in this process. Callers must never mutate them or their child objects in place
-        # (use model_copy or copy instead).
         if version is None:
             lot = self.get_lot(lot_id)
             if lot is None or lot.current_layout_version is None:
@@ -574,7 +605,7 @@ class DynamoRepository:
         with self._layout_lock:
             cached = self._layout_cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached.model_copy(deep=True)
         key = k.layout_snapshot_key(lot_id, version)
         if self._store is None:
             raise NotPublishedError("no object store configured for layout snapshots")
@@ -587,7 +618,7 @@ class DynamoRepository:
             if len(self._layout_cache) >= LAYOUT_CACHE_SIZE:
                 self._layout_cache.clear()
             self._layout_cache[cache_key] = loaded
-        return loaded
+        return loaded.model_copy(deep=True)
 
     # Snapshots and jobs
     def put_snapshot(self, snapshot: Snapshot) -> None:
@@ -597,14 +628,27 @@ class DynamoRepository:
         item = self._get(k.image_pk(image_id), k.META)
         return item_to_model(item, Snapshot) if item else None
 
-    def list_snapshots(self, lot_id: str, limit: int = 50) -> list[Snapshot]:
-        resp = self._table.query(
-            IndexName=k.GSI1,
-            KeyConditionExpression=Key(k.GSI1PK).eq(k.lot_pk(lot_id)),
-            ScanIndexForward=False,
-            Limit=limit,
-        )
-        return [item_to_model(i, Snapshot) for i in resp.get("Items", [])]
+    def list_snapshots(self, lot_id: str, limit: int | None = 50) -> list[Snapshot]:
+        if limit is not None and limit <= 0:
+            return []
+        items: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {
+            "IndexName": k.GSI1,
+            "KeyConditionExpression": Key(k.GSI1PK).eq(k.lot_pk(lot_id)),
+            "ScanIndexForward": False,
+        }
+        while True:
+            if limit is not None:
+                remaining = limit - len(items)
+                if remaining <= 0:
+                    break
+                kwargs["Limit"] = remaining
+            resp = self._table.query(**kwargs)
+            items.extend(resp.get("Items", []))
+            if "LastEvaluatedKey" not in resp or (limit is not None and len(items) >= limit):
+                break
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        return [item_to_model(i, Snapshot) for i in items[:limit]]
 
     def get_latest_snapshot(self, lot_id: str) -> Snapshot | None:
         items = self.list_snapshots(lot_id, limit=1)
@@ -785,35 +829,12 @@ class DynamoRepository:
         return [item_to_model(i, Closure) for i in self._query_prefix(k.lot_pk(lot_id), "CLOSURE#")]
 
     def get_lot_state(self, lot_id: str) -> LotState:
-        """Read statuses, closures and overrides for ``lot_id`` in one partition query."""
-        items: list[dict[str, Any]] = []
-        kwargs: dict[str, Any] = {
-            "KeyConditionExpression": Key(k.PK).eq(k.lot_pk(lot_id)),
-            # DynamoDB forbids primary-key attributes (PK/SK) inside FilterExpression; filter on
-            # the non-key entityType attribute written by model_to_item instead.
-            "FilterExpression": Attr(TYPE_ATTR).is_in(
-                [SpaceStatus.__name__, Closure.__name__, StateOverride.__name__]
-            ),
-            "ConsistentRead": True,
-        }
-        while True:
-            resp = self._table.query(**kwargs)
-            items.extend(resp.get("Items", []))
-            if "LastEvaluatedKey" not in resp:
-                break
-            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
-        statuses: list[SpaceStatus] = []
-        closures: list[Closure] = []
-        overrides: list[StateOverride] = []
-        for item in items:
-            sk = item.get(k.SK, "")
-            if sk.startswith("STATUS#"):
-                statuses.append(item_to_model(item, SpaceStatus))
-            elif sk.startswith("CLOSURE#"):
-                closures.append(item_to_model(item, Closure))
-            elif sk.startswith("OVERRIDE#"):
-                overrides.append(item_to_model(item, StateOverride))
-        return LotState(statuses=statuses, closures=closures, overrides=overrides)
+        # Key-prefix queries keep legacy rows without entityType and avoid unrelated draft reads.
+        return LotState(
+            statuses=self.get_statuses(lot_id),
+            closures=self.list_closures(lot_id),
+            overrides=self.list_overrides(lot_id),
+        )
 
     # Draft layout
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None:
@@ -879,9 +900,12 @@ def transition_update(
     names: dict[str, str] = {"#js": "jobStatus"}
     values: dict[str, Any] = {":to": to_state.value}
     sets = ["#js = :to"]
-    for i, (name, value) in enumerate(sorted(fields.items())):
+    mutable = {
+        name: value for name, value in fields.items() if name not in {"job_status", "image_id"}
+    }
+    for i, (name, value) in enumerate(sorted(mutable.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(Snapshot, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     placeholders = []
     for i, state in enumerate(sorted(s.value for s in from_states)):
@@ -905,7 +929,7 @@ def viewpoint_update(fields: dict[str, object]) -> dict[str, Any]:
     sets = []
     for i, (name, value) in enumerate(sorted(fields.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(Viewpoint, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     return {
         "UpdateExpression": "SET " + ", ".join(sets),

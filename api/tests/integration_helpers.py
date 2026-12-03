@@ -170,15 +170,16 @@ def request_slot(
     data: bytes,
     captured: datetime,
 ) -> Response:
+    payload = _ensure_jpeg(data)
     return client.post(
         "/admin/uploads",
         json={
             "lotId": lot_id,
             "viewId": view_id,
             "captureTime": captured.isoformat(),
-            "sha256": sha(data),
+            "sha256": sha(payload),
             "contentType": "image/jpeg",
-            "sizeBytes": len(data),
+            "sizeBytes": len(payload),
         },
         headers=headers,
     )
@@ -192,6 +193,19 @@ def put_photo(client: TestClient, slot: Response, data: bytes) -> str:
     return slot.json()["imageId"]
 
 
+def _ensure_jpeg(data: bytes) -> bytes:
+    if data.startswith(b"\xff\xd8"):
+        return data
+    sof = b"\x08\x00\x0a\x00\x0a\x01\x01\x11\x00"
+    return (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        + b"\xff\xc0\x00\x0b"
+        + sof
+        + data
+        + b"\xff\xd9"
+    )
+
+
 def upload_photo(
     client: TestClient,
     headers: dict,
@@ -201,8 +215,9 @@ def upload_photo(
     captured: datetime,
 ) -> str:
     """Slot, PUT, complete: the photo is QUEUED. Returns its image id."""
+    payload = _ensure_jpeg(data)
     image_id = put_photo(
-        client, request_slot(client, headers, lot_id, view_id, data, captured), data
+        client, request_slot(client, headers, lot_id, view_id, payload, captured), payload
     )
     r = client.post(f"/admin/uploads/{image_id}/complete", headers=headers)
     assert r.status_code == 200, r.text

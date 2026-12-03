@@ -460,6 +460,9 @@ export function straightenFromPhoto(
   const view = draft.viewpoints.find((v) => v.viewId === viewId)
   const image = view?.referenceImage
   if (!view || !image) return 'This viewpoint has no reference photo.'
+  if (!Number.isFinite(image.width) || image.width <= 0 || !Number.isFinite(image.height) || image.height <= 0) {
+    return 'This reference photo does not have valid dimensions.'
+  }
   const items = draft.spaces
     .filter((s) => !s.retired && view.outlines[s.spaceId]?.length === 4)
     .map((s) => ({ space: s, quad: view.outlines[s.spaceId].map(([x, y]) => [x * image.width, y * image.height] as Point) }))

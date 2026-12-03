@@ -9,7 +9,7 @@ import { createStacks } from './lib/create-stacks';
 try {
     const appContext = new AppContext({
         appConfigFileKey: 'APP_CONFIG',
-        contextArgs: ['Stack.Web.DistPath', 'Stack.Api.CodePath'],
+        contextArgs: ['Stack.Web.DistPath', 'Stack.Api.CodePath', 'Stack.Cicd.GitHubOidcProviderArn'],
     });
 
     createStacks(appContext);

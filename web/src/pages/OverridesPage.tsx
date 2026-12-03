@@ -45,7 +45,7 @@ export function OverridesPage() {
     `overrides-detail:${lotId}`,
   )
   const status = useFetch<LotStatusOut | null>(
-    () => (lotId ? api.get<LotStatusOut>(`${base}/status`) : Promise.resolve(null)),
+    () => (lotId ? api.get<LotStatusOut>(`${base}/status`, { 'X-Fresh': '1' }) : Promise.resolve(null)),
     `overrides-status:${lotId}`,
   )
   const overrides = useFetch<OverrideOut[] | null>(

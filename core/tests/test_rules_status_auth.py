@@ -15,6 +15,7 @@ from parking_core.models import (
     Snapshot,
     SpaceState,
     SpaceStatus,
+    Viewpoint,
 )
 from parking_core.settings import Settings
 from parking_core.state_rules import decide_state
@@ -70,11 +71,13 @@ def make_layout(n, retired=()):
         )
         for i in range(n)
     ]
+    outlines = {space.space_id: [(0, 0), (1, 0), (1, 1), (0, 1)] for space in spaces}
+    viewpoints = [Viewpoint(lot_id="L", view_id=v, name=v, outlines=outlines) for v in ("v",)]
     return PublishedLayout(
         lot_id="L",
         version=3,
         spaces=spaces,
-        viewpoints=[],
+        viewpoints=viewpoints,
         published_at=NOW,
         published_by="a",
     )
@@ -196,6 +199,25 @@ def test_overlapping_closures_pick_deterministically():
 def test_build_status_processing(status, expected):
     out = build_status(make_lot(), make_layout(1), [], [], [snap(status)], NOW)
     assert out["processing"] is expected
+
+
+def test_build_status_processing_during_rescore():
+    rescore = snap(JobStatus.QUEUED).model_copy(
+        update={
+            "capture_time": NOW - timedelta(minutes=1),
+            "layout_version": 3,
+            "rescore_of": "orig",
+        }
+    )
+    out = build_status(
+        make_lot(),
+        make_layout(1),
+        [st("s0", SpaceState.FREE, age_min=1)],
+        [],
+        [rescore],
+        NOW,
+    )
+    assert out["processing"] is True
 
 
 def test_lot_summary_math():

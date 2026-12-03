@@ -104,3 +104,50 @@ def test_a_failing_rescore_never_fails_the_publish(
         headers=admin_headers,
     )
     assert r.status_code == 201, r.text
+
+
+def test_rescore_latest_finds_viewpoint_past_50_snapshots_and_handles_partial_failure(
+    client, admin_headers, adapters, settings
+):
+    from datetime import timedelta
+
+    from parking_core.models import Snapshot
+
+    upload_photo(client, admin_headers, 1, view_id="V2")
+    assert run_worker(adapters, settings).outcome == "completed"
+
+    # Add 55 newer snapshots for V1 so V2 falls outside the default limit=50 window.
+    for i in range(55):
+        adapters.repository.put_snapshot(
+            Snapshot(
+                image_id=f"newer-v1-{i}",
+                lot_id="test-lot",
+                view_id="V1",
+                capture_time=NOW + timedelta(minutes=1, seconds=i),
+                sha256=f"{i:064x}",
+                s3_key=f"raw/test-lot/V1/{i}.jpg",
+                content_type="image/jpeg",
+                size_bytes=100,
+                uploaded_by="a@x.edu",
+                created_at=NOW,
+                job_status=JobStatus.COMPLETE if i == 54 else JobStatus.FAILED,
+                finished=True,
+            )
+        )
+
+    # Fail queue send once (for V2) while letting V1 enqueue cleanly.
+    calls = {"n": 0}
+    orig_send = adapters.queue.send
+
+    def fail_first(body: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient queue error")
+        orig_send(body)
+
+    adapters.queue.send = fail_first
+    try:
+        rescoring = rescore_latest(adapters, "test-lot", 99, "a@x.edu", NOW)
+    finally:
+        adapters.queue.send = orig_send
+    assert len(rescoring) == 1
