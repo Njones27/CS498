@@ -779,6 +779,24 @@ def test_get_lot_state_dynamo_includes_rows_without_entity_type(aws_creds):
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"
 
 
+def test_score_debug_writes_check_claim_in_same_transaction(aws_creds):
+    repo = aws.DynamoRepository(AWS_SETTINGS)
+    guard = {
+        "TableName": AWS_SETTINGS.table_name,
+        "Key": {"PK": "IMG#img", "SK": "META"},
+        "ConditionExpression": "claimToken = :claim AND jobStatus = :processing",
+        "ExpressionAttributeValues": {":claim": "claim", ":processing": "PROCESSING"},
+    }
+    with Stubber(repo._resource.meta.client) as stub:
+        stub.add_response(
+            "transact_write_items",
+            {},
+            {"TransactItems": [{"ConditionCheck": guard}, {"Put": ANY}]},
+        )
+        assert repo.put_claimed_score_debug("img", "claim", [], [])
+        stub.assert_no_pending_responses()
+
+
 def test_snapshot_transition_updates_status_once_and_preserves_identity():
     update = aws.transition_update(
         {JobStatus.QUEUED},

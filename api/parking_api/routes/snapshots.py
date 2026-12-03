@@ -93,6 +93,7 @@ def get_snapshot(
             polygon=o.polygon,
         )
         for o in repo.list_observations(image_id)
+        if snap.claim_token is None or o.claim_token == snap.claim_token
     ]
     url, width, height = snapshot_photo(adapters, settings, snap)
     return SnapshotDetail(

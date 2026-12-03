@@ -659,6 +659,9 @@ class DynamoRepository:
         image_id: str,
         from_states: set[JobStatus],
         to_state: JobStatus,
+        *,
+        expected_claim: str | None = None,
+        require_unfinished: bool = False,
         **fields: object,
     ) -> bool:
         if not from_states:
@@ -667,6 +670,14 @@ class DynamoRepository:
         if unknown:
             raise ValueError(f"unknown snapshot fields: {sorted(unknown)}")
         update = transition_update(from_states, to_state, fields)
+        if expected_claim is not None:
+            update["ConditionExpression"] += " AND claimToken = :claim"
+            update["ExpressionAttributeValues"][":claim"] = expected_claim
+        if require_unfinished:
+            update["ConditionExpression"] += (
+                " AND (attribute_not_exists(finished) OR finished = :unfinished)"
+            )
+            update["ExpressionAttributeValues"][":unfinished"] = False
         try:
             self._table.update_item(
                 Key={k.PK: k.image_pk(image_id), k.SK: k.META},
@@ -745,6 +756,40 @@ class DynamoRepository:
     # Observations and status
     def put_observations(self, observations: Iterable[SpaceObservation]) -> None:
         self._put_many(observation_item(o) for o in observations)
+
+    def put_claimed_score_debug(
+        self,
+        image_id: str,
+        claim: str,
+        observations: list[SpaceObservation],
+        detections: list[CarBox],
+    ) -> bool:
+        items = [observation_item(o) for o in observations] + [
+            detections_item(image_id, detections)
+        ]
+        guard = {
+            "ConditionCheck": {
+                "TableName": self._table_name,
+                "Key": {k.PK: k.image_pk(image_id), k.SK: k.META},
+                "ConditionExpression": "claimToken = :claim AND jobStatus = :processing",
+                "ExpressionAttributeValues": {
+                    ":claim": claim,
+                    ":processing": JobStatus.PROCESSING.value,
+                },
+            }
+        }
+        for start in range(0, len(items), 99):
+            writes = [
+                {"Put": {"TableName": self._table_name, "Item": item}}
+                for item in items[start : start + 99]
+            ]
+            try:
+                self._resource.meta.client.transact_write_items(TransactItems=[guard, *writes])
+            except ClientError as exc:
+                if is_conditional_failure(exc):
+                    return False
+                raise
+        return True
 
     def list_observations(self, image_id: str) -> list[SpaceObservation]:
         items = self._query_prefix(k.image_pk(image_id), "OBS#")
@@ -825,6 +870,8 @@ class DynamoRepository:
         run_id: str,
         from_statuses: Iterable[ProposalStatus],
         to_status: ProposalStatus,
+        *,
+        expected_claim: str | None = None,
         **fields: object,
     ) -> bool:
         check_proposal_run_fields(fields)
@@ -832,6 +879,9 @@ class DynamoRepository:
         if not allowed:
             return False
         update = proposal_transition_update(run_id, allowed, to_status, fields)
+        if expected_claim is not None:
+            update["ConditionExpression"] += " AND claimToken = :claim"
+            update["ExpressionAttributeValues"][":claim"] = expected_claim
         try:
             self._table.update_item(
                 Key={k.PK: k.lot_pk(lot_id), k.SK: k.proposal_sk(view_id)}, **update

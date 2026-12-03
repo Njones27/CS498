@@ -287,6 +287,8 @@ class Snapshot(CamelModel):
     uploaded_by: str
     job_status: JobStatus = JobStatus.UPLOAD_PENDING
     attempts: int = 0
+    claim_token: str | None = None
+    results_pending: bool = False
     finished: bool = False
     """True once the job can no longer change on its own (COMPLETE, permanent FAILED,
     or attempts exhausted). Retry is only allowed when finished."""
@@ -324,6 +326,7 @@ class SpaceObservation(CamelModel):
     in_frame: bool = True
     capture_time: datetime
     polygon: Polygon | None = None
+    claim_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The space's aligned outline on this photo (fractions); None on older observations."""
 
 
@@ -500,6 +503,7 @@ class ProposalRun(CamelModel):
     requested_at: datetime
     completed_at: datetime | None = None
     attempts: int = 0
+    claim_token: str | None = None
     error: str | None = None
     model_version: str | None = None
     proposals: list[ProposedStall] = Field(default_factory=list)

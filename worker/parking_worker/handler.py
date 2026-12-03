@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -78,84 +79,127 @@ def process_message(
         adapters.queue.delete(msg.receipt)
         return ProcessResult(None, "failed_permanent", "Malformed job message")
 
-    claim = _claim(adapters, image_id)
-    if claim == "skip":
-        log.info("Job %s already finished or unknown; skipping", image_id)
+    snapshot = repo.get_snapshot(image_id)
+    if (
+        snapshot is not None
+        and snapshot.job_status is JobStatus.COMPLETE
+        and snapshot.results_pending
+    ):
+        return _publish_results(msg, adapters, snapshot)
+    if snapshot is None or snapshot.finished:
         adapters.queue.delete(msg.receipt)
         return ProcessResult(image_id, "skipped")
-    if claim == "defer":
-        log.info("Job %s not claimable right now; leaving message for redelivery", image_id)
-        return ProcessResult(image_id, "deferred")
+
+    claim = uuid.uuid4().hex
+    if not repo.transition_job(
+        image_id,
+        _CLAIMABLE,
+        JobStatus.PROCESSING,
+        require_unfinished=True,
+        claim_token=claim,
+        attempts=msg.receive_count,
+    ):
+        return ProcessResult(image_id, "deferred", message_kept=True)
+
+    def finish(status: JobStatus, **fields: object) -> bool:
+        return repo.transition_job(
+            image_id, {JobStatus.PROCESSING}, status, expected_claim=claim, **fields
+        )
 
     started = time.monotonic()
     try:
-        written, layout_version, detections, image_size_px = _run(
-            image_id, adapters, aligner, scorer, cutoffs
+        observations, layout_version, detections, image_size_px = _run(
+            snapshot, claim, adapters, aligner, scorer, cutoffs
         )
+        if not repo.put_claimed_score_debug(image_id, claim, observations, detections):
+            kept = not _settle(adapters, msg, image_id, False)
+            return ProcessResult(image_id, "deferred" if kept else "skipped", message_kept=kept)
+        size_fields = (
+            {"image_width": image_size_px[0], "image_height": image_size_px[1]}
+            if image_size_px is not None
+            else {}
+        )
+        if not finish(
+            JobStatus.COMPLETE,
+            finished=True,
+            results_pending=True,
+            error=None,
+            completed_at=now(),
+            processing_ms=int((time.monotonic() - started) * 1000),
+            model_version=scorer.model_version,
+            layout_version=layout_version,
+            **size_fields,
+        ):
+            kept = not _settle(adapters, msg, image_id, False)
+            return ProcessResult(image_id, "deferred" if kept else "skipped", message_kept=kept)
     except PermanentJobError as exc:
         log.warning("Job %s failed permanently: %s", image_id, exc)
-        moved = repo.transition_job(
-            image_id,
-            {JobStatus.PROCESSING},
-            JobStatus.FAILED,
-            finished=True,
-            error=str(exc),
-            attempts=msg.receive_count,
-            completed_at=now(),
-        )
+        moved = finish(JobStatus.FAILED, finished=True, error=str(exc), completed_at=now())
         kept = not _settle(adapters, msg, image_id, moved)
         return ProcessResult(image_id, "failed_permanent", str(exc), message_kept=kept)
     except Exception as exc:
         if msg.receive_count >= MAX_ATTEMPTS:
             log.exception("Job %s exhausted retries; last error: %s", image_id, exc)
-            moved = repo.transition_job(
-                image_id,
-                {JobStatus.PROCESSING},
-                JobStatus.FAILED,
-                finished=True,
-                error=EXHAUSTED_ERROR,
-                attempts=msg.receive_count,
-                completed_at=now(),
+            moved = finish(
+                JobStatus.FAILED, finished=True, error=EXHAUSTED_ERROR, completed_at=now()
             )
             kept = not _settle(adapters, msg, image_id, moved)
             return ProcessResult(image_id, "failed_exhausted", EXHAUSTED_ERROR, message_kept=kept)
         log.warning("Job %s attempt %d failed, will retry: %s", image_id, msg.receive_count, exc)
+        moved = finish(JobStatus.FAILED, finished=False, error=str(exc))
+        kept = moved or not _settle(adapters, msg, image_id, False)
+        return ProcessResult(
+            image_id, "failed_retryable" if kept else "skipped", str(exc), message_kept=kept
+        )
+
+    completed = snapshot.model_copy(
+        update={
+            "claim_token": claim,
+            "layout_version": layout_version,
+        }
+    )
+    return _publish_results(msg, adapters, completed, observations)
+
+
+def _publish_results(
+    msg: Message,
+    adapters: Adapters,
+    snapshot: Snapshot,
+    observations: list[SpaceObservation] | None = None,
+) -> ProcessResult:
+    """Publish status after completion. Redelivery resumes a partial publication."""
+    repo = adapters.repository
+    image_id = snapshot.image_id
+    try:
+        if observations is None:
+            observations = [
+                o for o in repo.list_observations(image_id) if o.claim_token == snapshot.claim_token
+            ]
+        for o in observations:
+            repo.update_status_if_newer(
+                SpaceStatus(
+                    lot_id=snapshot.lot_id,
+                    space_id=o.space_id,
+                    state=o.state,
+                    confidence=o.acpds_score,
+                    observed_at=o.capture_time,
+                    source_image_id=image_id,
+                    view_id=snapshot.view_id,
+                    layout_version=snapshot.layout_version,
+                )
+            )
         repo.transition_job(
             image_id,
-            {JobStatus.PROCESSING},
-            JobStatus.FAILED,
-            finished=False,
-            error=str(exc),
-            attempts=msg.receive_count,
+            {JobStatus.COMPLETE},
+            JobStatus.COMPLETE,
+            expected_claim=snapshot.claim_token,
+            results_pending=False,
         )
-        return ProcessResult(image_id, "failed_retryable", str(exc))
-
-    repo.put_detections(image_id, detections)  # overlay debug data; an overwrite, so idempotent
-    size_fields: dict[str, int] = (
-        {"image_width": image_size_px[0], "image_height": image_size_px[1]}
-        if image_size_px is not None
-        else {}
-    )
-    moved = repo.transition_job(
-        image_id,
-        {JobStatus.PROCESSING},
-        JobStatus.COMPLETE,
-        finished=True,
-        error=None,
-        attempts=msg.receive_count,
-        completed_at=now(),
-        processing_ms=int((time.monotonic() - started) * 1000),
-        model_version=scorer.model_version,
-        layout_version=layout_version,
-        **size_fields,
-    )
-    if not moved:
-        # Another worker changed the job while we ran (visibility timeout expired). Our
-        # observation/status writes were idempotent and conditional, so nothing is lost.
-        log.warning("Job %s changed under us; final COMPLETE transition rejected", image_id)
-    kept = not _settle(adapters, msg, image_id, moved)
-    log.info("Job %s complete: %d spaces", image_id, written)
-    return ProcessResult(image_id, "completed", spaces_written=written, message_kept=kept)
+    except Exception as exc:
+        log.exception("Could not publish completed job %s; will retry status writes", image_id)
+        return ProcessResult(image_id, "failed_retryable", str(exc), message_kept=True)
+    adapters.queue.delete(msg.receipt)
+    return ProcessResult(image_id, "completed", spaces_written=len(observations))
 
 
 def _settle(adapters: Adapters, msg: Message, image_id: str, transitioned: bool) -> bool:
@@ -164,42 +208,22 @@ def _settle(adapters: Adapters, msg: Message, image_id: str, transitioned: bool)
     True when the message was deleted."""
     if not transitioned:
         snapshot = adapters.repository.get_snapshot(image_id)
-        if snapshot is not None and not snapshot.finished:
+        if snapshot is not None and (not snapshot.finished or snapshot.results_pending):
             return False
     adapters.queue.delete(msg.receipt)
     return True
 
 
-def _claim(adapters: Adapters, image_id: str) -> Literal["claimed", "skip", "defer"]:
-    """Move the job to PROCESSING.
-
-    "skip" when the job is unknown or already finished (drop the message); "defer" when it
-    exists but is not claimable yet (still UPLOAD_PENDING, or the conditional write lost a
-    race), so the message stays on the queue. A redelivered message for a job stuck in
-    PROCESSING (worker died) is re-claimed.
-    """
-    snapshot = adapters.repository.get_snapshot(image_id)
-    if snapshot is None or snapshot.finished:
-        return "skip"
-    if adapters.repository.transition_job(image_id, _CLAIMABLE, JobStatus.PROCESSING):
-        return "claimed"
-    return "defer"
-
-
 def _run(
-    image_id: str,
+    snapshot: Snapshot,
+    claim: str,
     adapters: Adapters,
     aligner: Aligner,
     scorer: SpaceScorer,
     cutoffs: Cutoffs,
-) -> tuple[int, int, list[CarBox], tuple[int, int] | None]:
-    """Score one photo and write observations/statuses.
-
-    Returns (spaces, layout version, detections, original (width, height) if decodable)."""
+) -> tuple[list[SpaceObservation], int, list[CarBox], tuple[int, int] | None]:
+    """Score the photo without writing state before the attempt is committed."""
     repo = adapters.repository
-    snapshot = repo.get_snapshot(image_id)
-    if snapshot is None:
-        raise PermanentJobError("Snapshot not found")
     if repo.get_lot(snapshot.lot_id) is None:
         raise PermanentJobError("Lot not found")
     layout = _load_layout(adapters, snapshot)
@@ -233,13 +257,12 @@ def _run(
     outline_by_id = {o.space_id: o for o in outlines}
 
     observations: list[SpaceObservation] = []
-    statuses: list[SpaceStatus] = []
     for score in scores:
         state = decide_state(score.acpds_score, score.car_overlap, score.in_frame, cutoffs)
         outline = outline_by_id.get(score.space_id)
         observations.append(
             SpaceObservation(
-                image_id=image_id,
+                image_id=snapshot.image_id,
                 lot_id=snapshot.lot_id,
                 space_id=score.space_id,
                 state=state,
@@ -248,25 +271,10 @@ def _run(
                 in_frame=score.in_frame,
                 capture_time=snapshot.capture_time,
                 polygon=outline.polygon if outline else None,
+                claim_token=claim,
             )
         )
-        statuses.append(
-            SpaceStatus(
-                lot_id=snapshot.lot_id,
-                space_id=score.space_id,
-                state=state,
-                confidence=score.acpds_score,
-                observed_at=snapshot.capture_time,
-                source_image_id=image_id,
-                view_id=snapshot.view_id,
-                layout_version=layout.version,
-            )
-        )
-
-    repo.put_observations(observations)
-    for status in statuses:
-        repo.update_status_if_newer(status)
-    return len(observations), layout.version, list(scorer.last_detections), image_size_px
+    return observations, layout.version, list(scorer.last_detections), image_size_px
 
 
 def _load_layout(adapters: Adapters, snapshot: Snapshot) -> PublishedLayout:
