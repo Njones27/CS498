@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import struct
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -28,7 +29,23 @@ ADMIN_ROUTES = [
 ]
 
 
-def body(sha: str = "a" * 64, **kw):
+def _minimal_jpeg(tag: bytes = b"") -> bytes:
+    sof = b"\x08" + struct.pack(">HH", 10, 10) + b"\x01\x01\x11\x00"
+    return (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        + b"\xff\xc0"
+        + struct.pack(">H", len(sof) + 2)
+        + sof
+        + tag
+        + b"\xff\xd9"
+    )
+
+
+SAMPLE_JPEG = _minimal_jpeg()
+SAMPLE_SHA = hashlib.sha256(SAMPLE_JPEG).hexdigest()
+
+
+def body(sha: str = SAMPLE_SHA, **kw):
     base = {
         "lotId": "test-lot",
         "viewId": "V1",
@@ -45,8 +62,9 @@ def sha(n: int) -> str:
     return hashlib.sha256(str(n).encode()).hexdigest()
 
 
-def upload(client, headers, data=b"jpegbytes", put_type="image/jpeg", **kw):
+def upload(client, headers, data=SAMPLE_JPEG, put_type="image/jpeg", **kw):
     kw.setdefault("sizeBytes", len(data))
+    kw.setdefault("sha", hashlib.sha256(data).hexdigest())
     r = client.post("/admin/uploads", json=body(**kw), headers=headers)
     assert r.status_code == 201, r.text
     slot = r.json()
@@ -347,6 +365,27 @@ def test_complete_accepts_content_type_parameters(client, admin_headers):
     image_id = upload(client, admin_headers, put_type="image/jpeg; charset=binary")
     r = client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers)
     assert r.status_code == 200
+
+
+def test_complete_rejects_hash_mismatch_type_mismatch_and_invalid_image(client, admin_headers):
+    wrong_bytes = _minimal_jpeg(b"different")
+    wrong_hash_id = upload(
+        client,
+        admin_headers,
+        data=wrong_bytes,
+        sha=hashlib.sha256(_minimal_jpeg(b"declared")).hexdigest(),
+    )
+    r = client.post(f"/admin/uploads/{wrong_hash_id}/complete", headers=admin_headers)
+    assert r.status_code == 409 and r.json()["error"] == "hash_mismatch"
+
+    png_for_jpeg_id = upload(client, admin_headers, put_type="image/png", contentType="image/jpeg")
+    r = client.post(f"/admin/uploads/{png_for_jpeg_id}/complete", headers=admin_headers)
+    assert r.status_code == 409 and r.json()["error"] == "unsupported_type"
+
+    garbage = b"not-a-real-jpeg-image"
+    bad_img_id = upload(client, admin_headers, data=garbage)
+    r = client.post(f"/admin/uploads/{bad_img_id}/complete", headers=admin_headers)
+    assert r.status_code == 409 and r.json()["error"] == "unsupported_type"
 
 
 def test_queue_send_failure_marks_job_failed(app, adapters, admin_headers):

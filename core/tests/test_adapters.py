@@ -682,6 +682,43 @@ def test_s3_presign_get_caches_url_and_sets_cache_control(aws_creds):
         stub.assert_no_pending_responses()
 
 
+def test_s3_presign_get_respects_sts_rotation_and_expiry(aws_creds):
+    from botocore.credentials import RefreshableCredentials
+
+    state = {
+        "access_key": "AKIA_ONE",
+        "secret_key": "secret-one",
+        "token": "sts-token-one",
+        "expiry_time": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+    }
+    creds = RefreshableCredentials.create_from_metadata(
+        metadata=dict(state),
+        refresh_using=lambda: dict(state),
+        method="sts-assume-role",
+    )
+    store = aws.S3ObjectStore(AWS_SETTINGS)
+    store._signer._request_signer._credentials = creds
+
+    # Within the 60s STS expiry buffer: must not cache an almost-expired token.
+    url_1 = store.presign_get("reference/L/V1/abc")
+    assert "X-Amz-Security-Token=sts-token-one" in url_1
+    assert store._presign_cache == {}
+
+    # Rotating credentials yields a new cached entry keyed by the new token.
+    state.update(
+        {
+            "access_key": "AKIA_TWO",
+            "secret_key": "secret-two",
+            "token": "sts-token-two",
+            "expiry_time": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        }
+    )
+    url_2 = store.presign_get("reference/L/V1/abc")
+    assert "X-Amz-Security-Token=sts-token-two" in url_2
+    assert url_2 != url_1
+    assert store.presign_get("reference/L/V1/abc") == url_2
+
+
 def test_get_lot_state_dynamo_single_query(aws_creds):
     repo = aws.DynamoRepository(AWS_SETTINGS)
     raw_status = {
@@ -741,3 +778,55 @@ def test_get_lot_state_dynamo_single_query(aws_creds):
     assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
     assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"
+
+
+def test_list_snapshots_dynamo_paginates_and_handles_zero_limit(aws_creds):
+    from boto3.dynamodb.types import TypeSerializer
+
+    repo = aws.DynamoRepository(AWS_SETTINGS)
+    assert repo.list_snapshots("L", limit=0) == []
+
+    def raw_snap(image_id: str, minute: int) -> dict:
+        item = aws.snapshot_item(
+            Snapshot(
+                image_id=image_id,
+                lot_id="L",
+                view_id="V1",
+                capture_time=NOW + timedelta(minutes=minute),
+                sha256="a" * 64,
+                s3_key=f"raw/L/V1/{image_id}.jpg",
+                content_type="image/jpeg",
+                size_bytes=10,
+                uploaded_by="a@x.edu",
+                created_at=NOW,
+            )
+        )
+        return {attr: TypeSerializer().serialize(val) for attr, val in item.items()}
+
+    with Stubber(repo._table.meta.client) as stub:
+        stub.add_response(
+            "query",
+            {"Items": [raw_snap("img-2", 2)], "LastEvaluatedKey": {"PK": {"S": "IMG#img-2"}}},
+            {
+                "TableName": AWS_SETTINGS.table_name,
+                "IndexName": "GSI1",
+                "KeyConditionExpression": ANY,
+                "ScanIndexForward": False,
+                "Limit": 3,
+            },
+        )
+        stub.add_response(
+            "query",
+            {"Items": [raw_snap("img-1", 1)]},
+            {
+                "TableName": AWS_SETTINGS.table_name,
+                "IndexName": "GSI1",
+                "KeyConditionExpression": ANY,
+                "ScanIndexForward": False,
+                "Limit": 2,
+                "ExclusiveStartKey": {"PK": "IMG#img-2"},
+            },
+        )
+        got = repo.list_snapshots("L", limit=3)
+        stub.assert_no_pending_responses()
+    assert [s.image_id for s in got] == ["img-2", "img-1"]

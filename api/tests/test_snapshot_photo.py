@@ -50,7 +50,10 @@ def complete(adapters, image_id: str) -> None:
 
 
 def test_detail_has_outlines_detections_and_photo(client, admin_headers, adapters):
-    data = b"\xff\xd8\xff\xe0 a jpeg"
+    data = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xc0\x00\x0b\x08\x00\x0a\x00\x0a\x01\x01\x11\x00 a jpeg\xff\xd9"
+    )
     image_id = upload(client, admin_headers, data=data)
     assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
     complete(adapters, image_id)
@@ -173,9 +176,16 @@ def test_detail_prefers_display_copy_and_returns_original_dimensions(
 
 
 def test_detail_falls_back_to_original_when_no_display_copy(client, admin_headers, adapters):
-    data = b"\xff\xd8\xff\xe0 old photo"
+    data = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xc0\x00\x0b\x08\x00\x0a\x00\x0a\x01\x01\x11\x00 old photo\xff\xd9"
+    )
     image_id = upload(client, admin_headers, data=data)
     assert client.post(f"/admin/uploads/{image_id}/complete", headers=admin_headers).is_success
+    snap = adapters.repository.get_snapshot(image_id)
+    assert snap is not None
+    # Simulate an older undecodable object already stored so no display copy can be generated.
+    adapters.object_store.put(snap.s3_key, b"\xff\xd8\xff\xe0 old photo", "image/jpeg")
     complete(adapters, image_id)
 
     detail = client.get(f"/admin/snapshots/{image_id}", headers=admin_headers).json()

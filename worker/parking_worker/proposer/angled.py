@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 import cv2
 import numpy as np
-from parking_core.layouts import is_valid_quad
+from parking_core.layouts import is_valid_quad, touches_photo_edge
 from parking_core.models import ProposedStall, Rect
 
 from ..scorers.acpds_yolo import CAR_CLASSES, Detection
@@ -146,9 +146,11 @@ def car_stalls(
     for r, row in enumerate(rows):
         for c, (car, quad) in enumerate(sorted(row, key=lambda cq: cq[0].box_xyxy[0])):
             x0, y0, x1, y1 = car.box_xyxy
+            polygon = [(_frac(x, width), _frac(y, height)) for x, y in quad]
             out.append(
                 ProposedStall(
-                    polygon=[(_frac(x, width), _frac(y, height)) for x, y in quad],
+                    polygon=polygon,
+                    partial=touches_photo_edge(polygon),
                     evidence=round(CAR_EVIDENCE * car.conf, 3),
                     row=r,
                     col=c,

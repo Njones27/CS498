@@ -710,3 +710,12 @@ def test_score_decodes_at_bounded_resolution(monkeypatch):
     monkeypatch.setattr(mod, "decode_photo", decode)
     assert scorer().score(b"photo", []) == []
     assert requested == [2048]
+
+
+def test_cutoff_stall_shifted_two_pixels_is_clipped_before_scoring(monkeypatch):
+    sc = scorer()
+    monkeypatch.setattr(sc, "acpds_scores", lambda _bgr, outlines: [0.9 for _ in outlines])
+    cut = [(0.8, 0.2), (1.02, 0.2), (1.02, 0.6), (0.8, 0.6)]
+    seen = sc.score(png(blank()), [outline("CUT", cut, in_frame=False)])[0]
+    assert seen.acpds_score == pytest.approx(0.9)
+    assert not seen.in_frame

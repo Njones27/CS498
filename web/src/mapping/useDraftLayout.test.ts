@@ -456,7 +456,43 @@ describe('useDraftLayout', () => {
     })
   })
 
+  it('saves the new lot while a previous lot save is pending', async () => {
+    const pending = deferred<Reply>()
+    const north = draftFixture({ lotId: 'north' })
+    const fetchMock = mockFetch({
+      [`GET ${URL}`]: { body: draftFixture() },
+      [`PUT ${URL}`]: () => pending.promise,
+      'GET /admin/lots/north/layout/draft': { body: north },
+      'PUT /admin/lots/north/layout/draft': { body: saved(north) },
+    })
+    const { result, rerender } = renderHook(({ lot }) => useDraftLayout(lot), { initialProps: { lot: 'test-lot' } })
+    await waitFor(() => expect(result.current.draft?.lotId).toBe('test-lot'))
+    let first: Promise<DraftLayout | null>
+    act(() => { first = result.current.save() })
+    rerender({ lot: 'north' })
+    await waitFor(() => expect(result.current.draft?.lotId).toBe('north'))
+    act(() => { void result.current.save() })
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).includes('/north/') && init?.method === 'PUT')).toBe(true)
+    await act(async () => { pending.resolve({ body: saved(draftFixture()) }); await first! })
+  })
+
   describe('autosave', () => {
+    it('pauses autosave on failure until another edit', async () => {
+      let puts = 0
+      const { hook } = await loaded({
+        [`PUT ${URL}`]: () => {
+          puts++
+          return { status: 500, body: { message: 'Saving failed' } }
+        },
+      }, { autosave: true, debounceMs: 20 })
+      act(() => hook.result.current.setDraft(renamed(hook.result.current.draft!, 'First edit')))
+      await waitFor(() => expect(hook.result.current.saveError).toBe('Saving failed'))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 75)) })
+      expect(puts).toBe(1)
+      act(() => hook.result.current.setDraft(renamed(hook.result.current.draft!, 'Second edit')))
+      await waitFor(() => expect(puts).toBe(2))
+    })
+
     it('debounces and automatically saves edits when enabled', async () => {
       const first = renamed(draftFixture(), 'Autosaved')
       const { fetchMock, hook } = await loaded(
