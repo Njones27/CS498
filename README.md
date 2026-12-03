@@ -45,6 +45,12 @@ The same code runs on AWS, picked by `APP_ENV=aws`: CloudFront and S3 for the we
 for the API, an SQS-fed Lambda container image with the real detector for the worker, DynamoDB, and Cognito for
 sign-in. It is defined with AWS CDK in [`infra/`](infra/README.md), which also covers setup, cost and teardown.
 
+![AWS architecture of the deployed app](Docs/architecture/aws-architecture.png)
+
+*AWS architecture of the deployed app (us-east-1, CDK stacks `ParkingProd-*`). The numbered steps trace a request
+from the browser through CloudFront, API Gateway and the API Lambda, then a photo upload through SQS to the vision
+worker, which writes stall states to DynamoDB. The legend on the right explains each step.*
+
 The deployed app is live at **https://d31w1oaukjrnn.cloudfront.net**. Drivers can browse lots there without
 signing in, and the admin console at [`/admin`](https://d31w1oaukjrnn.cloudfront.net/admin) needs a Cognito account
 created with `create_user.sh` below (there is no self sign-up).
