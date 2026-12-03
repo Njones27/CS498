@@ -18,13 +18,14 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
+from functools import cache
 from typing import Any
 
 import boto3
-from boto3.dynamodb.conditions import Attr, Key
+from boto3.dynamodb.conditions import Key
 from botocore.config import Config
 from botocore.exceptions import ClientError, ParamValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 from .. import keys as k
@@ -67,9 +68,7 @@ _SESSION_TOKEN_MAX_CACHE_SECONDS = 300.0
 
 
 def format_dt(value: datetime) -> str:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return f"{k.utc_isoformat(value)}Z"
 
 
 def to_dynamo(value: Any) -> Any:
@@ -80,9 +79,12 @@ def to_dynamo(value: Any) -> Any:
         return value.value
     if isinstance(value, datetime):
         return format_dt(value)
-    if isinstance(value, float):
-        return Decimal(str(value))
-    if isinstance(value, int | str | Decimal):
+    if isinstance(value, float | Decimal):
+        decimal = Decimal(str(value))
+        if not decimal.is_finite():
+            raise ValueError("DynamoDB numbers must be finite")
+        return decimal
+    if isinstance(value, int | str):
         return value
     if isinstance(value, BaseModel):
         return to_dynamo(value.model_dump(by_alias=True))
@@ -91,6 +93,13 @@ def to_dynamo(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [to_dynamo(v) for v in value]
     raise TypeError(f"cannot store {type(value).__name__} in DynamoDB")
+
+
+@cache
+def _field_adapter(model: type[BaseModel], name: str) -> TypeAdapter:
+    return TypeAdapter(
+        model.model_fields[name].rebuild_annotation(), config=ConfigDict(allow_inf_nan=False)
+    )
 
 
 def from_dynamo(value: Any) -> Any:
@@ -224,7 +233,7 @@ def proposal_transition_update(
     sets = ["#st = :to"]
     for i, (name, value) in enumerate(sorted(fields.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(ProposalRun, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     placeholders = []
     for i, status in enumerate(sorted(st.value for st in from_statuses)):
@@ -587,9 +596,6 @@ class DynamoRepository:
     def get_published_layout(
         self, lot_id: str, version: int | None = None
     ) -> PublishedLayout | None:
-        # Note: Returned PublishedLayout instances are cached in-memory and shared across
-        # callers in this process. Callers must never mutate them or their child objects in place
-        # (use model_copy or copy instead).
         if version is None:
             lot = self.get_lot(lot_id)
             if lot is None or lot.current_layout_version is None:
@@ -599,7 +605,7 @@ class DynamoRepository:
         with self._layout_lock:
             cached = self._layout_cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached.model_copy(deep=True)
         key = k.layout_snapshot_key(lot_id, version)
         if self._store is None:
             raise NotPublishedError("no object store configured for layout snapshots")
@@ -612,7 +618,7 @@ class DynamoRepository:
             if len(self._layout_cache) >= LAYOUT_CACHE_SIZE:
                 self._layout_cache.clear()
             self._layout_cache[cache_key] = loaded
-        return loaded
+        return loaded.model_copy(deep=True)
 
     # Snapshots and jobs
     def put_snapshot(self, snapshot: Snapshot) -> None:
@@ -778,35 +784,12 @@ class DynamoRepository:
         return [item_to_model(i, Closure) for i in self._query_prefix(k.lot_pk(lot_id), "CLOSURE#")]
 
     def get_lot_state(self, lot_id: str) -> LotState:
-        """Read statuses, closures and overrides for ``lot_id`` in one partition query."""
-        items: list[dict[str, Any]] = []
-        kwargs: dict[str, Any] = {
-            "KeyConditionExpression": Key(k.PK).eq(k.lot_pk(lot_id)),
-            # DynamoDB forbids primary-key attributes (PK/SK) inside FilterExpression; filter on
-            # the non-key entityType attribute written by model_to_item instead.
-            "FilterExpression": Attr(TYPE_ATTR).is_in(
-                [SpaceStatus.__name__, Closure.__name__, StateOverride.__name__]
-            ),
-            "ConsistentRead": True,
-        }
-        while True:
-            resp = self._table.query(**kwargs)
-            items.extend(resp.get("Items", []))
-            if "LastEvaluatedKey" not in resp:
-                break
-            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
-        statuses: list[SpaceStatus] = []
-        closures: list[Closure] = []
-        overrides: list[StateOverride] = []
-        for item in items:
-            sk = item.get(k.SK, "")
-            if sk.startswith("STATUS#"):
-                statuses.append(item_to_model(item, SpaceStatus))
-            elif sk.startswith("CLOSURE#"):
-                closures.append(item_to_model(item, Closure))
-            elif sk.startswith("OVERRIDE#"):
-                overrides.append(item_to_model(item, StateOverride))
-        return LotState(statuses=statuses, closures=closures, overrides=overrides)
+        # Key-prefix queries keep legacy rows without entityType and avoid unrelated draft reads.
+        return LotState(
+            statuses=self.get_statuses(lot_id),
+            closures=self.list_closures(lot_id),
+            overrides=self.list_overrides(lot_id),
+        )
 
     # Draft layout
     def get_draft_meta(self, lot_id: str) -> DraftMeta | None:
@@ -867,9 +850,12 @@ def transition_update(
     names: dict[str, str] = {"#js": "jobStatus"}
     values: dict[str, Any] = {":to": to_state.value}
     sets = ["#js = :to"]
-    for i, (name, value) in enumerate(sorted(fields.items())):
+    mutable = {
+        name: value for name, value in fields.items() if name not in {"job_status", "image_id"}
+    }
+    for i, (name, value) in enumerate(sorted(mutable.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(Snapshot, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     placeholders = []
     for i, state in enumerate(sorted(s.value for s in from_states)):
@@ -893,7 +879,7 @@ def viewpoint_update(fields: dict[str, object]) -> dict[str, Any]:
     sets = []
     for i, (name, value) in enumerate(sorted(fields.items())):
         names[f"#f{i}"] = to_camel(name)
-        values[f":f{i}"] = to_dynamo(value)
+        values[f":f{i}"] = to_dynamo(_field_adapter(Viewpoint, name).validate_python(value))
         sets.append(f"#f{i} = :f{i}")
     return {
         "UpdateExpression": "SET " + ", ".join(sets),

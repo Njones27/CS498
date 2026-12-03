@@ -347,6 +347,7 @@ class MemoryRepository:
             data = snap.model_dump(by_alias=False)
             data.update(fields)
             data["job_status"] = to_state
+            data["image_id"] = image_id
             self._snapshots[image_id] = Snapshot.model_validate(data)
             return True
 

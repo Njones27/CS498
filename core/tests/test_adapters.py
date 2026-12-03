@@ -13,7 +13,7 @@ from parking_core.adapters.memory import (
     image_id_from_raw_key,
 )
 from parking_core.errors import NotPublishedError
-from parking_core.keys import layout_snapshot_key, raw_photo_key
+from parking_core.keys import gsi1_snapshot, layout_snapshot_key, raw_photo_key
 from parking_core.models import (
     CarBox,
     JobStatus,
@@ -625,6 +625,7 @@ def test_get_published_layout_caching_dynamo(aws_creds):
         first = repo.get_published_layout("L")
         assert first == layout
         assert ("L", 1) in repo._layout_cache
+        first.spaces[0].label = "caller mutation"
 
         # Mutate object store to ensure subsequent call is served from cache, not store
         store.put(key, b"{}", "application/json")
@@ -719,7 +720,7 @@ def test_s3_presign_get_respects_sts_rotation_and_expiry(aws_creds):
     assert store.presign_get("reference/L/V1/abc") == url_2
 
 
-def test_get_lot_state_dynamo_single_query(aws_creds):
+def test_get_lot_state_dynamo_includes_rows_without_entity_type(aws_creds):
     repo = aws.DynamoRepository(AWS_SETTINGS)
     raw_status = {
         "PK": {"S": "LOT#L"},
@@ -755,29 +756,50 @@ def test_get_lot_state_dynamo_single_query(aws_creds):
         "createdAt": {"S": aws.format_dt(NOW)},
     }
     with Stubber(repo._table.meta.client) as stub:
-        stub.add_response(
-            "query",
-            {"Items": [raw_status, raw_closure, raw_override]},
-            {
-                "TableName": AWS_SETTINGS.table_name,
-                "KeyConditionExpression": ANY,
-                "FilterExpression": ANY,
-                "ConsistentRead": True,
-            },
-        )
+        from boto3.dynamodb.conditions import Key
+
+        for prefix, item in [
+            ("STATUS#", raw_status),
+            ("CLOSURE#", raw_closure),
+            ("OVERRIDE#", raw_override),
+        ]:
+            stub.add_response(
+                "query",
+                {"Items": [item]},
+                {
+                    "TableName": AWS_SETTINGS.table_name,
+                    "KeyConditionExpression": Key("PK").eq("LOT#L") & Key("SK").begins_with(prefix),
+                    "ConsistentRead": True,
+                },
+            )
         state = repo.get_lot_state("L")
         stub.assert_no_pending_responses()
-    # Check the compiled FilterExpression does not reference primary-key attributes (PK/SK).
-    from boto3.dynamodb.conditions import Attr, ConditionExpressionBuilder
-
-    expr = ConditionExpressionBuilder().build_expression(
-        Attr(aws.TYPE_ATTR).is_in(["SpaceStatus", "Closure", "StateOverride"])
-    )
-    assert "PK" not in expr.attribute_name_placeholders.values()
-    assert "SK" not in expr.attribute_name_placeholders.values()
     assert len(state.statuses) == 1 and state.statuses[0].space_id == "s1"
     assert len(state.closures) == 1 and state.closures[0].closure_id == "c1"
     assert len(state.overrides) == 1 and state.overrides[0].override_id == "o1"
+
+
+def test_snapshot_transition_updates_status_once_and_preserves_identity():
+    update = aws.transition_update(
+        {JobStatus.QUEUED},
+        JobStatus.PROCESSING,
+        {"job_status": JobStatus.FAILED, "image_id": "different"},
+    )
+    assert update["ExpressionAttributeNames"] == {"#js": "jobStatus"}
+
+
+def test_partial_updates_reject_invalid_values_before_dynamo_serialization():
+    with pytest.raises(ValueError):
+        aws.viewpoint_update({"camera_height_m": float("inf")})
+    with pytest.raises(ValueError):
+        aws.transition_update({JobStatus.QUEUED}, JobStatus.PROCESSING, {"attempts": "invalid"})
+
+
+def test_snapshot_index_uses_fixed_width_utc_timestamps():
+    capture = datetime(8, 2, 3, 4, 5, 6, 7)
+    expected = "0008-02-03T04:05:06.000007"
+    assert gsi1_snapshot("L", capture, "i")[1] == f"{expected}#i"
+    assert aws.format_dt(capture) == f"{expected}Z"
 
 
 def test_list_snapshots_dynamo_paginates_and_handles_zero_limit(aws_creds):
