@@ -42,7 +42,19 @@ def _space_rows(
     """Each active space's row. Precedence: a closure, then an admin override, then the state
     fused from every viewpoint's latest reading (`fusion.fuse`)."""
     max_age = timedelta(minutes=lot.stale_after_minutes)
-    fused = fuse_by_space(statuses, max_age)
+    mapped_views: dict[str, set[str]] = {}
+    for view in layout.viewpoints:
+        for space_id in view.outlines:
+            mapped_views.setdefault(space_id, set()).add(view.view_id)
+    fused = fuse_by_space(
+        (
+            status
+            for status in statuses
+            if (views := mapped_views.get(status.space_id))
+            and (status.view_id is None or status.view_id in views)
+        ),
+        max_age,
+    )
     active = sorted((c for c in closures if c.is_active(now)), key=_closure_precedence)
     closed: dict[str, Closure] = {}
     for c in active:
@@ -79,10 +91,10 @@ def _space_rows(
                 "spaceId": space.space_id,
                 "state": state,
                 "observedAt": None if is_admin else observed_at,
-                "score": None if is_admin else (f.reading.confidence if f else None),
+                "score": None if is_admin or closure else (f.reading.confidence if f else None),
                 "stale": stale,
                 "source": source,
-                "views": [] if is_admin else (list(f.views) if f else []),
+                "views": [] if is_admin or closure else (list(f.views) if f else []),
                 "closure": (
                     {"reason": closure.reason, "endsAt": closure.ends_at} if closure else None
                 ),

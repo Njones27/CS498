@@ -18,6 +18,7 @@ from parking_core.models import (
     SpaceState,
     SpaceStatus,
     StateOverride,
+    Viewpoint,
 )
 from parking_core.settings import Settings
 from parking_core.status import build_status, lot_summary
@@ -34,8 +35,15 @@ def make_layout(n: int) -> PublishedLayout:
         ParkingSpace(lot_id="L", space_id=f"s{i}", label=str(i), rect=Rect(x=0, y=0, w=1, h=1))
         for i in range(n)
     ]
+    outlines = {space.space_id: [(0, 0), (1, 0), (1, 1), (0, 1)] for space in spaces}
+    viewpoints = [Viewpoint(lot_id="L", view_id=v, name=v, outlines=outlines) for v in ("V1", "V2")]
     return PublishedLayout(
-        lot_id="L", version=3, spaces=spaces, viewpoints=[], published_at=NOW, published_by="a"
+        lot_id="L",
+        version=3,
+        spaces=spaces,
+        viewpoints=viewpoints,
+        published_at=NOW,
+        published_by="a",
     )
 
 
@@ -268,3 +276,23 @@ def test_lot_summary_counts_overrides():
         [override(["s0", "s1"], OCC)],
     )
     assert summary["occupied"] == 2 and summary["free"] == 1 and summary["openPercent"] == 33
+
+
+def test_removed_view_outlines_no_longer_contribute_to_status():
+    layout = make_layout(3)
+    del layout.viewpoints[1].outlines["s0"]
+    for view in layout.viewpoints:
+        del view.outlines["s1"]
+    readings = [
+        reading("s0", OCC, "V2", age_min=0),
+        reading("s0", FREE, "V1", age_min=1),
+        reading("s1", OCC, "V1"),
+        reading("s1", FREE, None),
+    ]
+    status = build_status(make_lot(), layout, readings, [], [], NOW)
+    assert [(row["state"], row["views"]) for row in status["spaces"]] == [
+        (FREE, ["V1"]),
+        (UNK, []),
+        (UNK, []),
+    ]
+    assert lot_summary(make_lot(), layout, readings, [], NOW)["free"] == 1
