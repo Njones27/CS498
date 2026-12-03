@@ -180,6 +180,20 @@ def on_photo(polygon: Sequence[Point]) -> bool:
     )
 
 
+def visible_outline(outline: AlignedOutline, width: int, height: int) -> AlignedOutline | None:
+    if outline.in_frame or on_photo(outline.polygon):
+        return outline
+    # A small alignment shift can move the border of an already-cut-off stall outside the photo.
+    # Clip that drift before pooling; a materially out-of-frame outline still has no ACPDS score.
+    points = np.asarray(outline.polygon, dtype=np.float32)
+    clipped = np.clip(points, 0.0, 1.0)
+    if not (np.abs(points - clipped) * [width, height] <= 2.001).all():
+        return None
+    if cv2.contourArea(clipped) <= 0:
+        return None
+    return outline.model_copy(update={"polygon": [tuple(map(float, point)) for point in clipped]})
+
+
 def acpds_rois(outlines: Sequence[AlignedOutline], width: int, height: int) -> np.ndarray:
     """``[N, 4, 2]`` float32 corners in ACPDS' convention: pixel x / (width - 1).
 
@@ -527,13 +541,13 @@ class AcpdsYoloScorer:
         # outline running off the photo gets no ACPDS score, only its car overlap; nor does a
         # stall hidden under a tree (occlusion), where ACPDS would be scoring the leaves.
         hidden = hidden_by_foliage(bgr, outlines)
-        scored = [
-            (o.in_frame or on_photo(o.polygon)) and not under
+        visible = [
+            None if under else visible_outline(o, width, height)
             for o, under in zip(outlines, hidden, strict=True)
         ]
-        visible = [o for o, yes in zip(outlines, scored, strict=True) if yes]
-        scores = iter(self.acpds_scores(bgr, visible)) if visible else iter(())
-        acpds = [float(next(scores)) if yes else None for yes in scored]
+        candidates = [o for o in visible if o is not None]
+        scores = iter(self.acpds_scores(bgr, candidates)) if candidates else iter(())
+        acpds = [float(next(scores)) if o is not None else None for o in visible]
         found = [d for d in self.car_detector(bgr) if d.conf >= self.yolo_conf]
         overlaps = car_overlaps(outlines, found, width, height, self.overlap_mode, self.yolo_conf)
         self.last_detections = [detection_box(d, width, height) for d in found]

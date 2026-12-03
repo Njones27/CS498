@@ -276,3 +276,27 @@ def test_a_hatched_aisle_is_not_a_stall():
     props = to_px(stalls)
     assert len(stalls) == 2 * N_STALLS - 1
     assert max(iou(rect_poly(truth[5]), p) for p in props) < 0.3
+
+
+def test_ground_frame_rejects_points_on_or_beyond_horizon():
+    horizon = np.array([[1, 0, 0], [0, 1, 0], [-1, 0, 1]], dtype=float)
+    frame = GroundFrame(np.linalg.inv(horizon), horizon, (10, 10), (10, 10), 0)
+    projected = frame.to_photo(np.array([[0.5, 1], [1, 1], [2, 1]]))
+    assert np.isfinite(projected[0]).all()
+    assert np.isnan(projected[1:]).all()
+    assert frame.in_photo(np.array([[0.5, 1], [1, 1], [2, 1]])).tolist() == [True, False, False]
+
+
+def test_uncrop_keeps_whole_stall_flush_with_an_interior_crop_edge():
+    polygon = [(0, 0.1), (0.5, 0.1), (0.5, 0.5), (0, 0.5)]
+    stall = ProposedStall(
+        polygon=polygon,
+        whole_polygon=polygon,
+        partial=True,
+        evidence=0.5,
+        row=0,
+        col=0,
+        map_rect=Rect(x=0, y=0, w=0.5, h=0.4),
+    )
+    (out,) = uncrop([stall], (200, 300, 600, 600), 800, 600)
+    assert not out.partial and out.whole_polygon is None

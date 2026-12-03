@@ -14,7 +14,7 @@ export type FinderState =
 /** What the hook is doing, tagged with the lot and view it was for. */
 type Tracked =
   | { phase: 'idle' }
-  | { phase: 'running'; lotId: string; viewId: string; runId: string | null; tick: number }
+  | { phase: 'running'; lotId: string; viewId: string; runId: string | null; generation: number; tick: number }
   | { phase: 'failed'; lotId: string; viewId: string; message: string }
 
 export const proposalsPath = (lotId: string, viewId: string) =>
@@ -33,22 +33,26 @@ export function useStallFinder(
 ) {
   const [tracked, setTracked] = useState<Tracked>({ phase: 'idle' })
   const onStallsRef = useRef(onStalls)
+  const generation = useRef(0)
+  useEffect(() => () => { generation.current++ }, [lotId, viewId])
   useEffect(() => {
     onStallsRef.current = onStalls
   })
 
   // Only what belongs to the lot and view on screen counts; anything else reads as idle.
   const current = tracked.phase !== 'idle' && tracked.lotId === lotId && tracked.viewId === viewId ? tracked : null
-  const running = current?.phase === 'running' ? current : null
+  const running = current?.phase === 'running' && current.generation === generation.current ? current : null
 
   useEffect(() => {
     if (!running || running.runId === null) return
     let cancelled = false
     const { lotId: lot, viewId: view } = running
     const timer = window.setTimeout(async () => {
+      if (generation.current !== running.generation) return
       let next: Tracked
       try {
         const run = await api.get<ProposalRun>(proposalsPath(lot, view))
+        if (cancelled || generation.current !== running.generation) return
         const done = run.status === 'COMPLETE' || run.status === 'FAILED'
         if (!done) {
           // Still going, or replaced by a newer request: follow whichever run is current.
@@ -64,7 +68,7 @@ export function useStallFinder(
       } catch (e) {
         next = { phase: 'failed', lotId: lot, viewId: view, message: errorMessage(e) }
       }
-      if (!cancelled) setTracked(next)
+      if (!cancelled && generation.current === running.generation) setTracked(next)
     }, POLL_MS)
     return () => {
       cancelled = true
@@ -73,14 +77,16 @@ export function useStallFinder(
   }, [running])
 
   /** Start a run. With a crop it looks only inside it; without, the API uses the viewpoint's saved crop. */
-  const find = useCallback(async (crop?: Crop | null) => {
-    if (!viewId || running) return
-    const base = { phase: 'running' as const, lotId, viewId, tick: 0 }
+  const find = useCallback(async (crop?: Crop | null, photoReplaced = false) => {
+    if (!viewId || (running && !photoReplaced)) return
+    const requestGeneration = ++generation.current
+    const base = { phase: 'running' as const, lotId, viewId, generation: requestGeneration, tick: 0 }
     setTracked({ ...base, runId: null })
     try {
       const run = await api.post<ProposalRun>(proposalsPath(lotId, viewId), crop ? { crop } : undefined)
-      setTracked({ ...base, runId: run.runId })
+      if (generation.current === requestGeneration) setTracked({ ...base, runId: run.runId })
     } catch (e) {
+      if (generation.current !== requestGeneration) return
       if (e instanceof ApiError && e.code === 'proposal_running') {
         const runId = (e.body as { runId?: string }).runId ?? ''
         setTracked({ ...base, runId })
@@ -94,7 +100,7 @@ export function useStallFinder(
     current === null
       ? { phase: 'idle' }
       : current.phase === 'running'
-        ? { phase: 'running', viewId: current.viewId }
+        ? running ? { phase: 'running', viewId: current.viewId } : { phase: 'idle' }
         : { phase: 'failed', viewId: current.viewId, message: current.message }
   return { state, find }
 }

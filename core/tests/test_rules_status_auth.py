@@ -201,6 +201,25 @@ def test_build_status_processing(status, expected):
     assert out["processing"] is expected
 
 
+def test_build_status_processing_during_rescore():
+    rescore = snap(JobStatus.QUEUED).model_copy(
+        update={
+            "capture_time": NOW - timedelta(minutes=1),
+            "layout_version": 3,
+            "rescore_of": "orig",
+        }
+    )
+    out = build_status(
+        make_lot(),
+        make_layout(1),
+        [st("s0", SpaceState.FREE, age_min=1)],
+        [],
+        [rescore],
+        NOW,
+    )
+    assert out["processing"] is True
+
+
 def test_lot_summary_math():
     statuses = (
         [st(f"s{i}", SpaceState.FREE) for i in range(5)]

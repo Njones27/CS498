@@ -3227,7 +3227,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description not_pending | missing_object: the file was never uploaded | size_mismatch: the stored file size differs from sizeBytes | unsupported_type: the stored file is not JPEG or PNG */
+            /** @description not_pending | missing_object: the file was never uploaded | size_mismatch: the stored file size differs from sizeBytes | hash_mismatch: the stored file SHA-256 differs from sha256 | unsupported_type: the stored file is not a valid JPEG or PNG matching contentType */
             409: {
                 headers: {
                     [name: string]: unknown;
