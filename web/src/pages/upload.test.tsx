@@ -181,6 +181,10 @@ describe('upload form integrity', () => {
     expect(screen.getByLabelText('Lot')).toBeDisabled()
     expect(screen.getByLabelText('Capture time')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Uploading…' })).toBeDisabled()
+    fireEvent.drop(fileInput().closest('label')!, {
+      dataTransfer: { files: [new File(['x'], 'replacement.jpg', { type: 'image/jpeg' })] },
+    })
+    expect(screen.queryByText('replacement.jpg')).not.toBeInTheDocument()
     fireEvent.submit(fileInput().closest('form') as HTMLFormElement)
 
     await act(async () => put.resolve())

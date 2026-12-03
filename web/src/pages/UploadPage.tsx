@@ -30,7 +30,7 @@ type Outcome =
 
 /** US-04 / US-05: upload a lot photo with its capture time. */
 export function UploadPage() {
-  const lots = useFetch(() => api.get<LotListItem[]>('/lots'), 'lots')
+  const lots = useFetch(() => api.get<LotListItem[]>('/lots', { 'X-Fresh': '1' }), 'lots')
   const { lotId: storedLotId, setLotId, lots: adminLots } = useAdminLot()
   const lotId = lots.data && !lots.data.some((l) => l.lotId === storedLotId) ? '' : storedLotId
   // Uploads need a published layout, so an unpublished picked lot is not in the select.
@@ -173,6 +173,7 @@ export function UploadPage() {
             accept="image/jpeg,image/png"
             hint="or click to browse · JPEG or PNG, up to 50 MB"
             fileName={file?.name ?? null}
+            disabled={busy}
             onFile={(f) => void onFile(f)}
           />
           {fileError && (

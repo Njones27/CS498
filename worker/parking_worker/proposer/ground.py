@@ -49,6 +49,9 @@ straight above, or fitting noise on parallel lines)."""
 MAX_DEPTH_RATIO = 5.0
 """The largest near/far scale change the rectification may apply across the photo. Beyond it
 the horizon is too close (or the fit is wrong) and the photo keeps the plain rotation."""
+MIN_PROJECTIVE_DEPTH = 1e-6
+MIN_BASIS_DETERMINANT = 1e-6
+
 MAX_GROWTH = 3.0
 """The warped canvas may be at most this many times the photo's area."""
 
@@ -68,7 +71,13 @@ class GroundFrame:
     def _apply(h: np.ndarray, pts: np.ndarray) -> np.ndarray:
         pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
         hom = np.hstack([pts, np.ones((len(pts), 1))]) @ h.T
-        return hom[:, :2] / hom[:, 2:3]
+        depth = hom[:, 2:3]
+        return np.divide(
+            hom[:, :2],
+            depth,
+            out=np.full_like(hom[:, :2], np.nan),
+            where=np.isfinite(hom).all(axis=1, keepdims=True) & (depth > MIN_PROJECTIVE_DEPTH),
+        )
 
     def to_frame(self, pts: np.ndarray) -> np.ndarray:
         return self._apply(self.homography, pts)
@@ -174,7 +183,7 @@ def ground_frame(segs: np.ndarray, stroke: float, width: int, height: int) -> Gr
     """A ground frame for a photo taken at an angle, or None when the plain rotation suits it
     (square, parallel lines) or the paint does not show the grid clearly enough."""
     fams = families(segs)
-    if fams is None:
+    if fams is None or min(width, height) <= 0:
         return None
     side = float(max(width, height))
     # Normalized coordinates (about -1..1) keep the fits well conditioned.
@@ -192,7 +201,10 @@ def ground_frame(segs: np.ndarray, stroke: float, width: int, height: int) -> Gr
             return None
         if abs(vp[2]) > 1e-12 and np.linalg.norm(vp[:2] / vp[2]) > FAR_VP:
             vp = np.array([vp[0], vp[1], 0.0])
-        vps.append(vp / np.linalg.norm(vp))
+        magnitude = np.linalg.norm(vp)
+        if not math.isfinite(magnitude) or magnitude <= MIN_PROJECTIVE_DEPTH:
+            return None
+        vps.append(vp / magnitude)
     v1, v2 = vps
 
     d1, d2 = _direction(v1, np.zeros(2)), _direction(v2, np.zeros(2))
@@ -208,7 +220,7 @@ def ground_frame(segs: np.ndarray, stroke: float, width: int, height: int) -> Gr
         corners[:, 0] *= width / side
         corners[:, 1] *= height / side
         w = corners @ proj[2]
-        if (w <= 0).any():
+        if (w <= MIN_PROJECTIVE_DEPTH).any():
             return None
         depth_ratio = float(w.max() / w.min())
         if depth_ratio > MAX_DEPTH_RATIO:
@@ -219,17 +231,21 @@ def ground_frame(segs: np.ndarray, stroke: float, width: int, height: int) -> Gr
         proj = np.eye(3)  # sheared but hardly converging: an affine frame is steadier
     # After rectification both vanishing points are at infinity: their images are directions.
     r1, r2 = proj @ v1, proj @ v2
-    e1, e2 = r1[:2] / np.linalg.norm(r1[:2]), r2[:2] / np.linalg.norm(r2[:2])
+    n1, n2 = np.linalg.norm(r1[:2]), np.linalg.norm(r2[:2])
+    if min(n1, n2) <= MIN_PROJECTIVE_DEPTH:
+        return None
+    e1, e2 = r1[:2] / n1, r2[:2] / n2
+    if abs(np.linalg.det(np.column_stack([e1, e2]))) <= MIN_BASIS_DETERMINANT:
+        return None
 
     # Which family is the dividers: the one with more separate parallel lines.
     seg_n = [to_norm(f) for f in fams]
 
     def rectified(s: np.ndarray) -> np.ndarray:
-        out = []
-        for pts in (s[:, :2], s[:, 2:4]):
-            hom = np.hstack([pts, np.ones((len(pts), 1))]) @ proj.T
-            out.append(hom[:, :2] / hom[:, 2:3])
-        return np.hstack(out)
+        a = GroundFrame._apply(proj, s[:, :2])
+        b = GroundFrame._apply(proj, s[:, 2:4])
+        out = np.hstack([a, b])
+        return out[np.isfinite(out).all(axis=1)]
 
     counts = []
     for s, e in zip(seg_n, (e1, e2), strict=True):
@@ -249,10 +265,11 @@ def ground_frame(segs: np.ndarray, stroke: float, width: int, height: int) -> Gr
 
     full = affine @ proj @ norm
     corners_px = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
-    hom = np.hstack([corners_px, np.ones((4, 1))]) @ full.T
-    warped = hom[:, :2] / hom[:, 2:3]
+    warped = GroundFrame._apply(full, corners_px)
+    if not np.isfinite(warped).all():
+        return None
     area = cv2.contourArea(warped.astype(np.float32))
-    if area <= 0:
+    if not math.isfinite(area) or area <= 0:
         return None
     scale = math.sqrt(width * height / area)
     warped *= scale

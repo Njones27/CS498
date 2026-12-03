@@ -173,7 +173,9 @@ describe('overrides list', () => {
     await waitFor(() => expect(calls(fetchMock, 'DELETE', `${URL}/ov_1`)).toHaveLength(1))
     expect(await r.findByText('Ended')).toBeInTheDocument()
     expect(r.queryByRole('button', { name: /End override/ })).toBeNull()
-    expect(calls(fetchMock, 'GET', '/lots/test-lot/status')).toHaveLength(2)
+    const statusRequests = calls(fetchMock, 'GET', '/lots/test-lot/status')
+    expect(statusRequests).toHaveLength(2)
+    expect(statusRequests[1][1]?.headers).toMatchObject({ 'X-Fresh': '1' })
   })
 
   it('shows 409 already_ended inline and reloads the list', async () => {
@@ -225,7 +227,9 @@ describe('setting space state', () => {
     expect(posted).toEqual({ spaceIds: ['A-01', 'A-03'], state: 'OCCUPIED', note: 'VIP visit', endsAt: null })
     expect(screen.getByText('0 selected')).toBeInTheDocument()
     expect(within(await screen.findByTestId('override-ov_2')).getByText('VIP visit')).toBeInTheDocument()
-    expect(calls(fetchMock, 'GET', '/lots/test-lot/status')).toHaveLength(2)
+    const statusRequests = calls(fetchMock, 'GET', '/lots/test-lot/status')
+    expect(statusRequests).toHaveLength(2)
+    expect(statusRequests[1][1]?.headers).toMatchObject({ 'X-Fresh': '1' })
   })
 
   it('sends an optional "until" time as endsAt', async () => {

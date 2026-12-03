@@ -48,12 +48,12 @@ def rescore_latest(
         repo = adapters.repository
         latest: dict[str, Snapshot] = {}
         current: set[str] = set()  # viewpoints already scored (or queued) with `version`
-        for snap in repo.list_snapshots(lot_id):  # newest capture first
+        for snap in repo.list_snapshots(lot_id, limit=None):  # newest capture first
             if snap.layout_version == version:
                 current.add(snap.view_id)
             if snap.job_status is JobStatus.COMPLETE and snap.view_id not in latest:
                 latest[snap.view_id] = snap
-        queued = []
+        queued: list[str] = []
         for view_id, snap in latest.items():
             if view_id in current:
                 continue
@@ -74,8 +74,15 @@ def rescore_latest(
                     "rescore_of": snap.image_id,
                 }
             )
-            repo.put_snapshot(rescore)
-            enqueue_job(adapters, rescore.image_id)
+            try:
+                repo.put_snapshot(rescore)
+                enqueue_job(adapters, rescore.image_id)
+            except Exception:
+                log.exception(
+                    "re-score after publish failed for viewpoint",
+                    extra={"lot_id": lot_id, "version": version, "view_id": view_id},
+                )
+                continue
             queued.append(rescore.image_id)
         return queued
     except Exception:

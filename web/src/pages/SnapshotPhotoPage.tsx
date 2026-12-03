@@ -1,3 +1,4 @@
+import { resolveObjectUrl } from '../api/base'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useAdminLot } from '../admin/AdminLotContext'
@@ -124,7 +125,7 @@ function SnapshotPhoto({ imageId }: { imageId: string }) {
       {data && available && (
         <div className="photo-view" style={photoAspectRatio ? { aspectRatio: photoAspectRatio } : undefined}>
           <img
-            src={photoUrl}
+            src={resolveObjectUrl(photoUrl)}
             alt={`Uploaded photo of ${data.lotId} / ${data.viewId}`}
             className="photo-view__img"
             loading="lazy"

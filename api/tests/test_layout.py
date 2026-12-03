@@ -530,7 +530,12 @@ def edit(client, headers, change, lot="test-lot") -> dict:
 
 def upload_photo(client, headers, n: int, view_id: str = "V1") -> str:
     """A queued photo of test-lot (the upload flow from test_api), returning its image id."""
-    data = f"photo-{n}".encode()
+    data = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xc0\x00\x0b\x08\x00\x0a\x00\x0a\x01\x01\x11\x00"
+        + f"photo-{n}".encode()
+        + b"\xff\xd9"
+    )
     slot = client.post(
         "/admin/uploads",
         json={
